@@ -1,0 +1,52 @@
+# roles/provisioner/tasks/govc.yml
+# Installs govc - VMware vSphere CLI tool
+---
+- name: Check if govc is already installed
+  command: govc version
+  register: govc_check
+  changed_when: false
+  failed_when: false
+
+- name: Set govc architecture
+  set_fact:
+    govc_arch: "{{ ansible_facts['architecture'] }}"
+
+- name: Download govc binary
+  shell: "curl -fsSL https://github.com/vmware/govmomi/releases/download/v{{ govc_version }}/govc_Linux_{{ govc_arch }}.tar.gz -o /tmp/govc.tar.gz"
+  args:
+    creates: /tmp/govc.tar.gz
+  become: yes
+  when: govc_check.rc != 0
+
+- name: Extract govc binary
+  unarchive:
+    src: /tmp/govc.tar.gz
+    dest: /usr/local/bin
+    remote_src: yes
+    extra_opts:
+      - govc
+  become: yes
+  when: govc_check.rc != 0
+
+- name: Set govc binary permissions
+  file:
+    path: /usr/local/bin/govc
+    mode: '0755'
+    owner: root
+    group: root
+  become: yes
+
+- name: Clean up govc archive
+  file:
+    path: /tmp/govc.tar.gz
+    state: absent
+  become: yes
+
+- name: Verify govc installation
+  command: govc version
+  register: govc_version_check
+  changed_when: false
+
+- name: Display govc version
+  debug:
+    msg: "{{ govc_version_check.stdout }}"

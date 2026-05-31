@@ -1,0 +1,15 @@
+# roles/vault/tasks/firewall.yml
+---
+- name: Allow Vault service ports through UFW
+  ufw:
+    rule: allow
+    port: "{{ item.port | string }}"
+    proto: "{{ item.proto }}"
+    comment: "{{ item.comment }}"
+  loop: "{{ vault_firewall_ports }}"
+  become: yes
+
+- name: Reload UFW
+  ufw:
+    state: reloaded
+  become: yes

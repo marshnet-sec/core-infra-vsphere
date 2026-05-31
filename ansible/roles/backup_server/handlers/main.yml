@@ -1,0 +1,25 @@
+---
+# roles/backup_server/handlers/main.yml
+
+- name: Restart Docker
+  systemd:
+    name: docker
+    state: restarted
+  become: yes
+
+- name: Restart MinIO
+  command: docker compose up -d --remove-orphans
+  args:
+    chdir: "{{ minio_base_dir }}"
+  become: yes
+
+- name: Reload systemd
+  systemd:
+    daemon_reload: yes
+  become: yes
+
+- name: Enable backup-server service
+  systemd:
+    name: backup-server
+    enabled: yes
+  become: yes

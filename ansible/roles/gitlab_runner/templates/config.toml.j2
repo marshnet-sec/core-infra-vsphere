@@ -1,0 +1,71 @@
+{# roles/gitlab_runner/templates/config.toml.j2
+
+   Canonical /etc/gitlab-runner/config.toml. Re-rendered on every play —
+   any GitLab UI changes (e.g. tag list edits) will be wiped on next run.
+   That is intentional: the role is the source of truth for runner config.
+
+   Version: {{ gitlab_runner_version }}
+#}
+concurrent = {{ gitlab_runner_concurrent }}
+check_interval = 0
+shutdown_timeout = 0
+
+[session_server]
+  session_timeout = 1800
+
+[[runners]]
+  name = "{{ gitlab_runner_description }}"
+  url = "{{ gitlab_runner_coordinator_url }}"
+  # Auth token is left to gitlab-runner register to write into the file.
+  # We slurp the file here ONLY to render the static settings around it,
+  # then let `gitlab-runner register` rewrite it on a clean reset. After
+  # that, this template re-runs with the token preserved by the slurp.
+{% if gitlab_runner_auth_token %}
+  token = "{{ gitlab_runner_auth_token }}"
+{% endif %}
+  executor = "docker"
+  limit = {{ gitlab_runner_limit }}
+  request_concurrency = 2
+
+  # Tags + locking: the runner advertises these to GitLab and the dispatcher
+  # only sends matching jobs. `run_untagged=false` is enforced server-side
+  # so the value here is informational.
+  [runners.custom_build_dir]
+    enabled = true
+
+  [runners.cache]
+    Type = ""
+    Path = ""
+    Shared = false
+
+  [runners.docker]
+    tls_verify = false
+    image = "{{ gitlab_runner_default_image }}"
+    privileged = {{ gitlab_runner_privileged }}
+    disable_entrypoint_overwrite = false
+    oom_kill_disable = false
+    disable_cache = false
+    pull_policy = "{{ gitlab_runner_pull_policy }}"
+    shm_size = 0
+    network_mode = "{{ gitlab_runner_network_mode }}"
+
+    # Volume mounts:
+    #   /cache              shared build cache (gitlab-runner managed)
+    #   docker.sock         host Docker daemon (off by default)
+    #   {{ gitlab_runner_builds_dir }}  per-job working dir (sized for state files)
+    volumes = [
+      "/cache",
+      "{{ gitlab_runner_builds_dir }}:/builds:rw"
+{% if gitlab_runner_mount_docker_socket %}
+      ,"/var/run/docker.sock:/var/run/docker.sock:rw"
+{% endif %}
+    ]
+
+{% if gitlab_runner_extra_hosts %}
+    extra_hosts = [
+{%   for h in gitlab_runner_extra_hosts %}
+      "{{ h }}"{% if not loop.last %},{% endif %}
+
+{%   endfor %}
+    ]
+{% endif %}

@@ -1,0 +1,57 @@
+# roles/vaultwarden/tasks/main.yml
+---
+# Admin token is OPTIONAL. When empty, Vaultwarden disables the /admin
+# panel entirely (its default behavior — no admin attack surface). That's
+# actually the right steady-state once SSO is on, so a fresh deploy
+# without the token is intended to succeed cleanly. The operator can mint
+# a token later (one-line edit in secrets.env, then re-run the role) if
+# they ever need break-glass admin.
+- name: Note that /admin will be disabled when admin token is empty
+  debug:
+    msg: |
+      VAULTWARDEN_ADMIN_TOKEN is empty — /admin panel will be DISABLED on this deploy.
+      To enable break-glass admin later:
+        1. On a host with Docker, run:
+             docker run --rm vaultwarden/server /vaultwarden hash --preset bitwarden
+        2. Paste the FULL `$argon2id$…` string into secrets.env as VAULTWARDEN_ADMIN_TOKEN
+        3. Re-run:  make ansible STACK=vaultwarden
+  when: vaultwarden_admin_token | length == 0
+  tags: [always]
+
+- name: Validate OIDC client secret when SSO is enabled
+  fail:
+    msg: |
+      vaultwarden_oidc_enabled=true but KEYCLOAK_CLIENT_SECRET_VAULTWARDEN is empty.
+      Add it to secrets.env (or run `make sync-keycloak-clients` after
+      adding the vaultwarden client to Keycloak — see
+      docs/runbooks/vaultwarden.md "Phase 2 — SSO").
+  when:
+    - vaultwarden_oidc_enabled | bool
+    - vaultwarden_oidc_client_secret | length == 0
+  tags: [always]
+
+- name: Include Docker installation tasks
+  include_tasks: docker.yml
+  tags: [docker, setup]
+
+- name: Include directory setup tasks
+  include_tasks: directories.yml
+  tags: [directories, setup]
+
+- name: Include Docker Compose deployment tasks
+  include_tasks:
+    file: compose.yml
+    apply:
+      tags: [compose, deploy, oidc]
+  tags: [compose, deploy, oidc]
+
+- name: Include firewall configuration tasks
+  include_tasks:
+    file: firewall.yml
+    apply:
+      tags: [firewall, setup]
+  tags: [firewall, setup]
+
+- name: Include health check tasks
+  include_tasks: healthcheck.yml
+  tags: [healthcheck, deploy]

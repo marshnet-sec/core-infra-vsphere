@@ -1,0 +1,99 @@
+---
+# roles/oauth2_proxy/defaults/main.yml
+#
+# Phase 2 of SSO rollout: oauth2-proxy sits between Caddy and any upstream
+# that doesn't speak OIDC natively (Prometheus, Alertmanager, MinIO
+# console). Caddy's `forward_auth` directive calls
+# oauth2-proxy's /oauth2/auth on every request; unauthenticated requests
+# are 302'd to Keycloak for login and then land back with a signed session
+# cookie.
+#
+# Security-first design (per user directive, 2026-04-23):
+#   - One oauth2-proxy CONTAINER per protected service (no shared instance).
+#   - One KEYCLOAK CLIENT per protected service (no wildcard redirect_uri).
+#   - Cookie domain scoped to the exact FQDN (no .int.example.com wildcard),
+#     so a session cookie for prometheus is never replayed against alertmanager.
+#   - Cookie secret generated on-device, mode 0600, NOT in secrets.env.
+#   - Per-service client secret in secrets.env so secret rotation for one
+#     service never touches the others.
+#
+# Nothing below runs automatically. Services are opted in via the
+# forward_auth_services list in stack_provisioner group_vars (managed by
+# `make enable-forward-auth SERVICE=<name>`). On a fresh provisioner the
+# list is empty → no oauth2-proxy containers → no forward_auth in Caddy.
+
+# ── Image and base paths ──────────────────────────────────────────────────────
+oauth2_proxy_version: "{{ lookup('env', 'OAUTH2_PROXY_VERSION') | default('v7.6.0', true) }}"
+oauth2_proxy_image:   "quay.io/oauth2-proxy/oauth2-proxy:{{ oauth2_proxy_version }}"
+
+oauth2_proxy_base_dir:     /opt/oauth2-proxy
+oauth2_proxy_secrets_dir:  /etc/oauth2-proxy
+oauth2_proxy_compose_file: "{{ oauth2_proxy_base_dir }}/docker-compose.yml"
+
+# The Caddy reverse-proxy container runs on the same host and defines its
+# own Docker network. Attaching every oauth2-proxy instance to that
+# network is what lets Caddy hit `http://oauth2-proxy-<svc>:4180` in the
+# `forward_auth` directive. Keep the two variables in sync.
+oauth2_proxy_docker_network: "{{ caddy_docker_network | default('caddy-network') }}"
+
+# Keycloak discovery URL — derived so a DOMAIN change only needs updating
+# in one place. Must match Caddy's keycloak route exactly.
+oauth2_proxy_oidc_issuer_url: "https://sso.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}/realms/{{ keycloak_realm_name | default('homelab') }}"
+
+# ── Opt-in service list ───────────────────────────────────────────────────────
+# Which upstreams currently sit behind oauth2-proxy. Populated via
+# `make enable-forward-auth SERVICE=<name>` (see forward_auth.yml in
+# stack_provisioner group_vars). EMPTY BY DEFAULT.
+forward_auth_services: []
+
+# ── Per-service catalog ───────────────────────────────────────────────────────
+# The authoritative mapping: service name → everything oauth2-proxy needs
+# to know to front it. The role iterates the subset of this catalog named
+# in `forward_auth_services` and renders one compose service per entry.
+#
+# Ports (4180+N) are stable — never renumber without also rotating cookie
+# secrets, because Docker port bindings leaking through a restart would
+# cause oauth2-proxy to see sessions it can't decrypt.
+#
+# `upstream` is the backend the oauth2-proxy serves AFTER authentication
+# succeeds. Must match the backend Caddy would have reverse_proxy'd to
+# absent forward_auth — oauth2-proxy becomes the new reverse proxy for
+# that service, and Caddy only runs the auth check.
+oauth2_proxy_catalog:
+  prometheus:
+    port: 4189
+    upstream: "http://{{ monitoring_server_ip | default('10.10.40.35') }}:9090"
+    domain: "prometheus.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}"
+    client_id: oauth2-proxy-prometheus
+    client_secret: "{{ keycloak_client_secret_oauth2_proxy_prometheus | default('') }}"
+  alertmanager:
+    port: 4190
+    upstream: "http://{{ monitoring_server_ip | default('10.10.40.35') }}:9093"
+    domain: "alertmanager.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}"
+    client_id: oauth2-proxy-alertmanager
+    client_secret: "{{ keycloak_client_secret_oauth2_proxy_alertmanager | default('') }}"
+  minio:
+    port: 4191
+    upstream: "http://{{ backup_server_ip | default('10.10.40.30') }}:9001"
+    domain: "minio.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}"
+    client_id: oauth2-proxy-minio
+    client_secret: "{{ keycloak_client_secret_oauth2_proxy_minio | default('') }}"
+
+# ── Upstream auth pass-through ────────────────────────────────────────────────
+# oauth2-proxy only gates browser access. Some protected upstreams also
+# expose their own API (Prometheus has no auth of its own). We set
+# `skip_auth_regex` so API paths bypass oauth2-proxy entirely — otherwise
+# programmatic/scrape access breaks.
+oauth2_proxy_skip_auth_regex:
+  - "^/api/"
+# Per-service overrides to the skip list (set of additional regexes).
+oauth2_proxy_skip_auth_extra:
+  prometheus:
+    # Prometheus federation + scrape endpoints must stay open for the
+    # Monitoring-Server to hit itself.
+    - "^/metrics$"
+    - "^/-/"
+  minio:
+    # The MinIO web console does not expose a helpful auth-bypass path;
+    # everything goes through login. Empty list = default skip_auth_regex only.
+    []

@@ -1,0 +1,28 @@
+# roles/devstack/tasks/shell_dev.yml
+# Installs Bash/Shell development tools
+---
+- name: Install shell development packages
+  apt:
+    name: "{{ shell_dev_packages }}"
+    state: present
+  become: yes
+
+- name: Install general development packages
+  apt:
+    name: "{{ general_dev_packages }}"
+    state: present
+  become: yes
+
+- name: Initialize git-lfs
+  command: git lfs install --system
+  become: yes
+  changed_when: false
+
+- name: Verify ShellCheck installation
+  command: shellcheck --version
+  register: shellcheck_version_check
+  changed_when: false
+
+- name: Display shell dev tool versions
+  debug:
+    msg: "{{ shellcheck_version_check.stdout_lines }}"

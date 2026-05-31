@@ -1,0 +1,26 @@
+---
+# truenas.yml — Post-rebuild configuration for TrueNAS SCALE
+#
+# This playbook runs against the Ansible controller (connection: local) and
+# talks to TrueNAS via its REST API. It is intentionally scoped to what is
+# SAFE to automate after a rebuild — it does NOT create VMs, attach RDMs, or
+# import pools — those manual install/import steps must be done by hand
+# before this playbook runs.
+#
+# Usage:
+#   make ansible STACK=truenas
+#   # or directly:
+#   ansible-playbook playbooks/truenas.yml
+#
+# Tag subsets:
+#   --tags health        Verify pool + disk health only
+#   --tags backup        Download a fresh config backup only
+#   --tags shares        Validate SMB/NFS share definitions
+#   --tags alerts        Configure alert targets
+
+- name: Configure TrueNAS SCALE (post-rebuild)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  roles:
+    - truenas_config

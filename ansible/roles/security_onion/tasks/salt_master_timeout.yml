@@ -1,0 +1,49 @@
+---
+# roles/security_onion/tasks/salt_master_timeout.yml
+#
+# Salt-master systemd start-timeout failsafe.
+#
+# Why: SO 2.4's salt-master.service ships with Type=notify and the default
+# TimeoutStartSec=90s. At cold boot, salt-master takes longer than 90s to
+# load engines (pillarWatch in particular), bring up ZeroMQ, and signal
+# READY=1 back to systemd. Systemd kills it; salt-minion then loops with
+# "Unable to sign_in to master: Attempt to authenticate with the salt master
+# failed with timeout error" forever, and SOC/Elastic/Suricata never recover.
+#
+# Fix: drop-in extends the start window to 5 minutes and adds auto-restart.
+# Drop-ins survive Salt package upgrades — we never touch the upstream unit.
+#
+# Verified live on SecurityOnion-Server (10.10.40.55) on 2026-04-28 after a
+# reboot wedged the host. Manual `systemctl start salt-master` worked
+# (warm-cache start <10s); only cold boot hit the 90s ceiling.
+
+- name: Ensure salt-master systemd drop-in directory exists
+  file:
+    path: /etc/systemd/system/salt-master.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install salt-master start-timeout + auto-restart drop-in
+  copy:
+    dest: /etc/systemd/system/salt-master.service.d/override.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible — roles/security_onion/tasks/salt_master_timeout.yml
+      # Default TimeoutStartSec=90s is too tight at cold boot for SO 2.4's
+      # engine-heavy master (pillarWatch + checkmine). Extend to 5 minutes
+      # and auto-restart on transient failure.
+      [Service]
+      TimeoutStartSec=300
+      Restart=on-failure
+      RestartSec=10
+  notify: Reload systemd
+  register: salt_master_dropin
+
+- name: Reload systemd immediately if drop-in changed
+  systemd:
+    daemon_reload: true
+  when: salt_master_dropin.changed

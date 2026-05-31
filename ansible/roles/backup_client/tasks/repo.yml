@@ -1,0 +1,40 @@
+---
+# roles/backup_client/tasks/repo.yml
+# Creates the Restic environment file and initialises the S3 repository in MinIO.
+# Fully idempotent: checks for an existing repo before running init.
+
+- name: Create /etc/restic directory
+  file:
+    path: /etc/restic
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+  become: yes
+
+- name: Template Restic environment file
+  template:
+    src: restic-env.j2
+    dest: "{{ restic_env_file }}"
+    owner: root
+    group: root
+    mode: '0600'
+  become: yes
+
+- name: Check if Restic repository already exists in MinIO
+  shell: "env $(grep -v '^#' {{ restic_env_file }} | xargs) {{ restic_bin }} snapshots"
+  register: restic_repo_check
+  ignore_errors: true
+  changed_when: false
+  become: yes
+
+- name: Initialise Restic repository in MinIO (first run only)
+  shell: "env $(grep -v '^#' {{ restic_env_file }} | xargs) {{ restic_bin }} init"
+  become: yes
+  when: restic_repo_check.rc != 0
+  register: restic_init_result
+
+- name: Display repository initialisation result
+  debug:
+    msg: "Restic repo initialised: {{ restic_repo }}"
+  when: restic_init_result is defined and restic_init_result.changed

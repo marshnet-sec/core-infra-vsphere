@@ -1,0 +1,83 @@
+# roles/nextcloud/tasks/directories.yml
+# Container file ownership: www-data inside nextcloud:fpm-alpine is UID/GID 82
+# (not 33 — that's the Debian image). Host-side bind mounts for html/config/
+# custom_apps/themes must be writable by UID 82 or the entrypoint's install
+# aborts with "Cannot write into 'config' directory!".
+# The data directory lives on NFS where TrueNAS maps every connection to
+# UID/GID 1007 (nextcloud_uid/gid) via Mapall, so it stays owned by 1007:1007.
+---
+- name: Create nextcloud system group
+  group:
+    name: "{{ nextcloud_group }}"
+    gid: "{{ nextcloud_gid }}"
+    state: present
+  become: yes
+
+- name: Create nextcloud system user
+  user:
+    name: "{{ nextcloud_user }}"
+    uid: "{{ nextcloud_uid }}"
+    group: "{{ nextcloud_group }}"
+    system: yes
+    create_home: no
+    shell: /usr/sbin/nologin
+    state: present
+  become: yes
+
+- name: Create Nextcloud base and host-only directories
+  file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0755'
+  loop:
+    - "{{ nextcloud_base_dir }}"
+    - "{{ nextcloud_nginx_dir }}"
+    - "{{ nextcloud_db_dir }}"
+    - "{{ nextcloud_redis_dir }}"
+  become: yes
+
+# Bind mounts consumed by the fpm-alpine container. www-data is UID/GID 82
+# inside that image and must be able to write config.php, rsync app code into
+# /var/www/html, and install apps/themes. Mode must stay 0755 — the sidecar
+# nginx container runs as UID 101 (nginx user, not in group 82) and needs
+# world-read+traverse to serve static assets out of /var/www/html, otherwise
+# every request 404s before reaching PHP.
+- name: Create Nextcloud container-writable directories (owned by www-data = 82:82)
+  file:
+    path: "{{ item }}"
+    state: directory
+    owner: '82'
+    group: '82'
+    mode: '0755'
+  loop:
+    - "{{ nextcloud_html_dir }}"
+    - "{{ nextcloud_config_dir }}"
+    - "{{ nextcloud_custom_apps }}"
+    - "{{ nextcloud_themes_dir }}"
+  become: yes
+
+- name: Ensure Nextcloud data directory exists on NFS share
+  file:
+    path: "{{ nextcloud_data_dir }}"
+    state: directory
+    owner: "{{ nextcloud_uid }}"
+    group: "{{ nextcloud_gid }}"
+    mode: '0770'
+  become: yes
+
+- name: Verify NFS data directory ownership matches TrueNAS share (UID/GID {{ nextcloud_uid }}:{{ nextcloud_gid }})
+  stat:
+    path: "{{ nextcloud_data_dir }}"
+  register: data_dir_stat
+  become: yes
+
+- name: Fail if NFS data directory ownership is incorrect
+  fail:
+    msg: |
+      Data directory {{ nextcloud_data_dir }} is owned by
+      {{ data_dir_stat.stat.uid }}:{{ data_dir_stat.stat.gid }}, expected
+      {{ nextcloud_uid }}:{{ nextcloud_gid }}. Check the TrueNAS NFS export —
+      Mapall User/Group should be set to UID/GID 1007 (nextcloud).
+  when: >
+    data_dir_stat.stat.uid|string != nextcloud_uid|string or
+    data_dir_stat.stat.gid|string != nextcloud_gid|string

@@ -1,0 +1,86 @@
+#!/bin/bash
+# Restic backup metrics exporter for Prometheus Node Exporter textfile collector
+# Managed by Ansible — do not edit manually
+#
+# Exports metrics to {{ node_exporter_textfile_dir }}/restic_backup.prom
+# Run by systemd timer after each backup job
+
+set -euo pipefail
+
+METRICS_FILE="{{ node_exporter_textfile_dir }}/restic_backup.prom"
+RESTIC_ENV="/etc/restic/restic.env"
+HOSTNAME="{{ inventory_hostname }}"
+RESTIC_BIN="/usr/local/bin/restic"
+
+# Ensure output directory exists
+mkdir -p "$(dirname "$METRICS_FILE")"
+
+# Check if restic and env file exist
+if [ ! -f "$RESTIC_BIN" ] || [ ! -f "$RESTIC_ENV" ]; then
+    cat > "$METRICS_FILE" <<EOF
+# HELP restic_backup_configured Whether Restic backup is configured on this host
+# TYPE restic_backup_configured gauge
+restic_backup_configured{host="$HOSTNAME"} 0
+EOF
+    exit 0
+fi
+
+# Source restic environment
+set -a
+source "$RESTIC_ENV"
+set +a
+
+# Get last backup status from systemd
+BACKUP_SUCCESS=0
+LAST_RUN_TIMESTAMP=0
+BACKUP_DURATION=0
+
+if systemctl is-active restic-backup.timer &>/dev/null; then
+    # Check last service run result
+    LAST_EXIT=$(systemctl show restic-backup.service --property=ExecMainStatus --value 2>/dev/null || echo "1")
+    if [ "$LAST_EXIT" = "0" ]; then
+        BACKUP_SUCCESS=1
+    fi
+
+    # Get last run timestamp
+    LAST_START=$(systemctl show restic-backup.service --property=ExecMainStartTimestamp --value 2>/dev/null || echo "")
+    if [ -n "$LAST_START" ] && [ "$LAST_START" != "" ]; then
+        LAST_RUN_TIMESTAMP=$(date -d "$LAST_START" +%s 2>/dev/null || echo "0")
+    fi
+
+    # Get duration
+    LAST_EXIT_TS=$(systemctl show restic-backup.service --property=ExecMainExitTimestamp --value 2>/dev/null || echo "")
+    if [ -n "$LAST_EXIT_TS" ] && [ "$LAST_EXIT_TS" != "" ] && [ "$LAST_RUN_TIMESTAMP" != "0" ]; then
+        EXIT_TS=$(date -d "$LAST_EXIT_TS" +%s 2>/dev/null || echo "0")
+        if [ "$EXIT_TS" -gt "$LAST_RUN_TIMESTAMP" ]; then
+            BACKUP_DURATION=$((EXIT_TS - LAST_RUN_TIMESTAMP))
+        fi
+    fi
+fi
+
+# Get snapshot count
+SNAPSHOT_COUNT=0
+if SNAPSHOTS=$($RESTIC_BIN snapshots --json 2>/dev/null); then
+    SNAPSHOT_COUNT=$(echo "$SNAPSHOTS" | python3 -c "import sys,json; print(len(json.load(sys.stdin) or []))" 2>/dev/null || echo "0")
+fi
+
+# Write metrics
+cat > "$METRICS_FILE" <<EOF
+# HELP restic_backup_configured Whether Restic backup is configured on this host
+# TYPE restic_backup_configured gauge
+restic_backup_configured{host="$HOSTNAME"} 1
+# HELP restic_backup_success Whether the last Restic backup succeeded (1=success, 0=failure)
+# TYPE restic_backup_success gauge
+restic_backup_success{host="$HOSTNAME"} $BACKUP_SUCCESS
+# HELP restic_backup_last_successful_timestamp Unix timestamp of the last successful backup run
+# TYPE restic_backup_last_successful_timestamp gauge
+restic_backup_last_successful_timestamp{host="$HOSTNAME"} $LAST_RUN_TIMESTAMP
+# HELP restic_backup_duration_seconds Duration of the last backup run in seconds
+# TYPE restic_backup_duration_seconds gauge
+restic_backup_duration_seconds{host="$HOSTNAME"} $BACKUP_DURATION
+# HELP restic_backup_snapshot_count Total number of Restic snapshots
+# TYPE restic_backup_snapshot_count gauge
+restic_backup_snapshot_count{host="$HOSTNAME"} $SNAPSHOT_COUNT
+EOF
+
+chown {{ node_exporter_user }}:{{ node_exporter_group }} "$METRICS_FILE" 2>/dev/null || true

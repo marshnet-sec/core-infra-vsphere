@@ -1,0 +1,52 @@
+---
+# roles/security_onion_config/tasks/so_allow.yml
+#
+# SO 2.4's host firewall starts locked down — only :22 is open from outside.
+# To open the analyst-facing ports (:443 SOC, :9200, :5601, etc.) for our
+# trusted source CIDRs we add them to the `analyst` hostgroup, which SO
+# persists in /opt/so/saltstack/local/pillar/firewall/soc_firewall.sls and
+# materialises into iptables rules on `apply`.
+#
+# Note: the older `so-allow` script is deprecated on 2.4 — it now just
+# prints "Please use the Configuration section in SOC". The supported CLI
+# is `so-firewall includehost <group> <CIDR>`.
+
+- name: Ensure so-firewall is present (sanity check)
+  stat:
+    path: /sbin/so-firewall
+  register: so_firewall_bin
+  changed_when: false
+
+- name: Fail clearly if so-firewall is missing
+  fail:
+    msg: >-
+      /sbin/so-firewall not found — this host does not look like a
+      Security Onion 2.4 installation. Did the so-setup installer complete?
+  when: not so_firewall_bin.stat.exists
+
+- name: Read current analyst hostgroup membership from the SO pillar
+  slurp:
+    src: /opt/so/saltstack/local/pillar/firewall/soc_firewall.sls
+  register: so_firewall_pillar
+  failed_when: false  # file may not exist on a fresh install
+
+- name: Decode pillar contents (or default to empty if absent)
+  set_fact:
+    so_firewall_pillar_text: >-
+      {{ (so_firewall_pillar.content | b64decode)
+         if so_firewall_pillar.content is defined else '' }}
+
+- name: Add trusted source CIDRs to the analyst hostgroup
+  # so-firewall is idempotent on its own, but skipping the call when the
+  # CIDR is already in the pillar avoids a no-op `iptables-restore` cycle
+  # on every play run.
+  command: "so-firewall includehost {{ item.role }} {{ item.cidr }}"
+  loop: "{{ security_onion_allow_sources }}"
+  when: item.cidr not in so_firewall_pillar_text
+  register: so_firewall_add
+  changed_when: true
+
+- name: Apply firewall state if any changes were made
+  command: so-firewall --apply apply
+  when: so_firewall_add.changed | default(false)
+  changed_when: true

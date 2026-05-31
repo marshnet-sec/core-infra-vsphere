@@ -1,0 +1,29 @@
+---
+# roles/monitoring_client/tasks/node_exporter_omnibus.yml
+#
+# GitLab Omnibus ships its own node_exporter bound to localhost:9100.
+# This task reconfigures it to listen on all interfaces so Prometheus
+# on the Monitoring-Server can scrape it. Does NOT install a second binary.
+
+- name: Ensure GitLab node_exporter listens on all interfaces
+  lineinfile:
+    path: /etc/gitlab/gitlab.rb
+    regexp: "^node_exporter\\['listen_address'\\]"
+    line: "node_exporter['listen_address'] = '0.0.0.0:{{ node_exporter_port }}'"
+    state: present
+  become: yes
+  register: gitlab_rb_node_exporter
+
+- name: Whitelist monitoring server for GitLab health endpoints
+  lineinfile:
+    path: /etc/gitlab/gitlab.rb
+    regexp: "^gitlab_rails\\['monitoring_whitelist'\\]"
+    line: "gitlab_rails['monitoring_whitelist'] = ['127.0.0.0/8', '{{ monitoring_server_ip }}/32']"
+    state: present
+  become: yes
+  register: gitlab_rb_monitoring_whitelist
+
+- name: Reconfigure GitLab to apply monitoring changes
+  command: gitlab-ctl reconfigure
+  become: yes
+  when: gitlab_rb_node_exporter.changed or gitlab_rb_monitoring_whitelist.changed

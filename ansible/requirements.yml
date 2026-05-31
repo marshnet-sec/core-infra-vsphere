@@ -1,0 +1,10 @@
+---
+collections:
+  - name: community.general
+  - name: ansible.posix
+  # Native Vault lookups (kv2_get, write, etc.). Optional today: existing
+  # roles read secrets via lookup('env', ...) and stay on that path. Roles
+  # that want to bypass the env-export bridge can use:
+  #   lookup('community.hashi_vault.vault_kv2_get',
+  #          path='stacks/keycloak', engine_mount_point='secret').data.db_password
+  - name: community.hashi_vault

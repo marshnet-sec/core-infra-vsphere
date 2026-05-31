@@ -1,0 +1,8 @@
+# Restic environment file for {{ inventory_hostname }}
+# Managed by Ansible — do not edit manually
+# Source with: export $(grep -v '^#' {{ restic_env_file }} | xargs)
+
+RESTIC_REPOSITORY={{ restic_repo }}
+RESTIC_PASSWORD={{ restic_password }}
+AWS_ACCESS_KEY_ID={{ backup_minio_user }}
+AWS_SECRET_ACCESS_KEY={{ backup_minio_password }}

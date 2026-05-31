@@ -1,0 +1,16 @@
+{
+    "vcenter_server": "10.10.10.16",
+    "vcenter_username": "homelab@vsphere.local",
+    "datacenter": "Homelab",
+    "cluster": "Cluster1",
+    "datastore": "DS-VMStorage",
+    "vm_name": "debian-12.9.0-template",
+    "cpu_num": 2,
+    "ram_gb": 2,
+    "disk_size": 30720,
+    "network_name": "VLAN40-SERVERS",
+    "iso_url": "https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/debian-12.9.0-amd64-netinst.iso",
+    "iso_checksum": "sha256:04396d12b0f377958a070c38a923c227832fa3b3e18ddc013936ecf492e9fbb3",
+    "iso_version": "12.9.0",
+    "ssh_username": "debian"
+}

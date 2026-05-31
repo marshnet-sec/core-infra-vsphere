@@ -1,0 +1,54 @@
+---
+# roles/security_onion_config/tasks/main.yml
+
+- name: Assert we are on a Security Onion host (Oracle Linux 9)
+  assert:
+    that:
+      - ansible_facts['os_family'] == 'RedHat'
+    fail_msg: >-
+      security_onion_config targets Security Onion 2.4 which is Oracle Linux 9.
+      This host reports os_family={{ ansible_facts['os_family'] }}. Refusing to
+      proceed — running this role against the wrong host would install RPM
+      repos on a Debian box.
+  tags: [always]
+
+# Run BEFORE everything else: if salt-master times out at boot, SO services
+# never come up regardless of whatever else this role does. Idempotent.
+- name: Apply salt-master systemd timeout failsafe
+  import_tasks: salt_master_timeout.yml
+  tags: [salt, failsafe]
+
+- name: Install Node Exporter (Prometheus metrics)
+  import_tasks: node_exporter.yml
+  tags: [monitoring, node-exporter]
+
+- name: Check if Monitoring Server (Wazuh Manager) is reachable
+  wait_for:
+    host: "{{ monitoring_server_ip }}"
+    port: "{{ wazuh_agent_port }}"
+    timeout: 5
+    state: started
+  register: monitoring_server_reachable
+  ignore_errors: true
+  changed_when: false
+  tags: [monitoring, wazuh-agent]
+
+- name: Install Wazuh agent (RPM)
+  import_tasks: wazuh_agent.yml
+  when: not (monitoring_server_reachable.failed | default(false))
+  tags: [monitoring, wazuh-agent]
+
+- name: Allow selected source networks via so-allow
+  import_tasks: so_allow.yml
+  tags: [firewall, so-allow]
+
+# NB: there is no SSO/OIDC task here. SO 2.4 OIDC is a Pro-licensed
+# feature gated by SO's license server. The community edition silently
+# drops any OIDC config in SOC, and the Elastic License 2.0 forbids
+# circumventing the gate. SOC stays on local auth. See
+# docs/runbooks/security-onion-server.md §"Phase 4 — SSO".
+
+- name: Optional NFS archive mount
+  import_tasks: nfs_archive.yml
+  when: so_nfs_archive_enabled | bool
+  tags: [nfs, archive]

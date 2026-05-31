@@ -1,0 +1,41 @@
+# Grafana datasources provisioning
+# Managed by Ansible — do not edit manually
+
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:{{ prometheus_port }}
+    isDefault: true
+    editable: false
+
+  - name: Alertmanager
+    type: alertmanager
+    access: proxy
+    url: http://alertmanager:{{ alertmanager_port }}
+    jsonData:
+      implementation: prometheus
+    editable: false
+
+  - name: Loki
+    type: loki
+    access: proxy
+    url: http://loki:{{ loki_port }}
+    editable: false
+
+  - name: Wazuh-Indexer
+    type: elasticsearch
+    access: proxy
+    url: https://{{ monitoring_server_ip }}:{{ wazuh_indexer_port }}
+    database: "wazuh-alerts-*"
+    jsonData:
+      esVersion: "7.10.2"
+      timeField: "timestamp"
+      tlsSkipVerify: true
+    basicAuth: true
+    basicAuthUser: admin
+    secureJsonData:
+      basicAuthPassword: "{{ wazuh_indexer_password }}"
+    editable: false

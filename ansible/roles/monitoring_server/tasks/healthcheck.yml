@@ -1,0 +1,93 @@
+---
+# roles/monitoring_server/tasks/healthcheck.yml — Post-deploy verification
+
+- name: Check Wazuh Manager is running
+  shell: docker ps --filter "name=wazuh-manager" --format "{% raw %}{{.Status}}{% endraw %}"
+  args:
+    chdir: "{{ wazuh_data_dir }}"
+  register: wazuh_manager_status
+  changed_when: false
+  become: yes
+
+- name: Check Wazuh Indexer is running
+  shell: docker ps --filter "name=wazuh-indexer" --format "{% raw %}{{.Status}}{% endraw %}"
+  args:
+    chdir: "{{ wazuh_data_dir }}"
+  register: wazuh_indexer_status
+  changed_when: false
+  become: yes
+
+- name: Check Wazuh Dashboard is running
+  shell: docker ps --filter "name=wazuh-dashboard" --format "{% raw %}{{.Status}}{% endraw %}"
+  args:
+    chdir: "{{ wazuh_data_dir }}"
+  register: wazuh_dashboard_status
+  changed_when: false
+  become: yes
+
+- name: Check Prometheus is healthy
+  uri:
+    url: "http://localhost:{{ prometheus_port }}/-/healthy"
+    method: GET
+    status_code: 200
+  register: prometheus_check
+  ignore_errors: true
+
+- name: Check Grafana is healthy
+  uri:
+    url: "http://localhost:{{ grafana_port }}/api/health"
+    method: GET
+    status_code: 200
+  register: grafana_check
+  ignore_errors: true
+
+- name: Check Alertmanager is healthy
+  uri:
+    url: "http://localhost:{{ alertmanager_port }}/-/healthy"
+    method: GET
+    status_code: 200
+  register: alertmanager_check
+  ignore_errors: true
+
+- name: Check Blackbox Exporter is healthy
+  uri:
+    url: "http://localhost:{{ blackbox_exporter_port }}/"
+    method: GET
+    status_code: 200
+  register: blackbox_check
+  ignore_errors: true
+
+- name: Display monitoring stack status
+  debug:
+    msg: |
+      ═══════════════════════════════════════════════════════
+      Monitoring Server Health Check Results
+      ═══════════════════════════════════════════════════════
+
+      Wazuh Manager:     {{ wazuh_manager_status.stdout | default('NOT RUNNING') }}
+      Wazuh Indexer:     {{ wazuh_indexer_status.stdout | default('NOT RUNNING') }}
+      Wazuh Dashboard:   {{ wazuh_dashboard_status.stdout | default('NOT RUNNING') }}
+
+      Prometheus:        {{ 'HEALTHY' if (prometheus_check.status | default(0)) == 200 else 'UNHEALTHY' }}
+      Grafana:           {{ 'HEALTHY' if (grafana_check.status | default(0)) == 200 else 'UNHEALTHY' }}
+      Alertmanager:      {{ 'HEALTHY' if (alertmanager_check.status | default(0)) == 200 else 'UNHEALTHY' }}
+      Blackbox Exporter: {{ 'HEALTHY' if (blackbox_check.status | default(0)) == 200 else 'UNHEALTHY' }}
+
+      ═══════════════════════════════════════════════════════
+      Service URLs
+      ═══════════════════════════════════════════════════════
+
+      Grafana:          http://{{ ansible_host }}:{{ grafana_port }}
+                        https://grafana.int.example.com (via Caddy)
+      Prometheus:       http://{{ ansible_host }}:{{ prometheus_port }}
+                        https://prometheus.int.example.com (via Caddy)
+      Alertmanager:     http://{{ ansible_host }}:{{ alertmanager_port }}
+                        https://alertmanager.int.example.com (via Caddy)
+      Wazuh Dashboard:  https://{{ ansible_host }}:{{ wazuh_dashboard_port }}
+                        https://wazuh.int.example.com (via Caddy)
+
+      Default Credentials:
+        Grafana:  {{ grafana_admin_user }} / (set in secrets.env)
+        Wazuh:    admin / (set in secrets.env)
+
+      ═══════════════════════════════════════════════════════

@@ -1,0 +1,128 @@
+# Prometheus configuration
+# Managed by Ansible — do not edit manually
+
+global:
+  scrape_interval: {{ prometheus_scrape_interval }}
+  evaluation_interval: {{ prometheus_scrape_interval }}
+
+rule_files:
+  - /etc/prometheus/alert-rules.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+            - alertmanager:{{ alertmanager_port }}
+
+scrape_configs:
+  # ── Prometheus self-monitoring ─────────────────────────────────────────────
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
+        labels:
+          stack: monitoring
+
+  # ── Node Exporter (system metrics from all VMs) ───────────────────────────
+  - job_name: 'node-exporter'
+    static_configs:
+{% for target in node_exporter_targets %}
+      - targets: ['{{ target.address }}']
+        labels:
+{% for key, value in target.labels.items() %}
+          {{ key }}: '{{ value }}'
+{% endfor %}
+{% endfor %}
+
+  # ── cAdvisor (Docker container metrics) ────────────────────────────────────
+  - job_name: 'cadvisor'
+    static_configs:
+{% for target in cadvisor_targets %}
+      - targets: ['{{ target.address }}']
+        labels:
+{% for key, value in target.labels.items() %}
+          {{ key }}: '{{ value }}'
+{% endfor %}
+{% endfor %}
+
+  # ── Blackbox Exporter — HTTP probes ────────────────────────────────────────
+  - job_name: 'blackbox-http'
+    metrics_path: /probe
+    static_configs:
+{% for target in blackbox_http_targets %}
+      - targets: ['{{ target.url }}']
+        labels:
+          service: '{{ target.name }}'
+          __param_module: '{{ target.module | default("http_2xx") }}'
+{% endfor %}
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115
+
+  # ── Blackbox Exporter — TCP probes ─────────────────────────────────────────
+  - job_name: 'blackbox-tcp'
+    metrics_path: /probe
+    params:
+      module: [tcp_connect]
+    static_configs:
+{% for target in blackbox_tcp_targets %}
+      - targets: ['{{ target.address }}']
+        labels:
+          service: '{{ target.name }}'
+{% endfor %}
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115
+
+  # ── Blackbox Exporter — ICMP probes (host reachability for UDP services) ───
+  # ICMP (ping) verifies host reachability where tcp_connect is unsuitable
+  # (e.g. UDP-only services). Empty by default; populate blackbox_icmp_targets.
+  - job_name: 'blackbox-icmp'
+    metrics_path: /probe
+    params:
+      module: [icmp]
+    static_configs:
+{% for target in blackbox_icmp_targets %}
+      - targets: ['{{ target.address }}']
+        labels:
+          service: '{{ target.name }}'
+{% endfor %}
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115
+
+  # ── Loki self-monitoring ───────────────────────────────────────────────────
+  - job_name: 'loki'
+    static_configs:
+      - targets: ['loki:{{ loki_port }}']
+        labels:
+          stack: monitoring
+
+  # ── Promtail (log shipper on every VM) ─────────────────────────────────────
+  - job_name: 'promtail'
+    static_configs:
+{% for target in node_exporter_targets %}
+      - targets: ['{{ target.address.split(':')[0] }}:9080']
+        labels:
+{% for key, value in target.labels.items() %}
+          {{ key }}: '{{ value }}'
+{% endfor %}
+{% endfor %}
+
+  # ── Alertmanager self-monitoring ───────────────────────────────────────────
+  - job_name: 'alertmanager'
+    static_configs:
+      - targets: ['alertmanager:{{ alertmanager_port }}']
+        labels:
+          stack: monitoring

@@ -1,0 +1,23 @@
+{# Promtail configuration — managed by Ansible, do not edit manually. -#}
+{% set stack_label = (group_names | select('match', '^stack_') | list | first | default('unknown')) | replace('stack_', '') -%}
+{% set scrapes = promtail_default_scrape + promtail_extra_scrape + (promtail_docker_scrape if monitoring_has_docker | bool else []) -%}
+server:
+  http_listen_port: {{ promtail_port }}
+  grpc_listen_port: 0
+  log_level: info
+
+positions:
+  filename: {{ promtail_data_dir }}/positions.yaml
+
+clients:
+  - url: {{ loki_push_url }}
+    backoff_config:
+      min_period: 1s
+      max_period: 30s
+      max_retries: 10
+    external_labels:
+      host: "{{ inventory_hostname }}"
+      stack: "{{ stack_label }}"
+
+scrape_configs:
+{{ scrapes | to_nice_yaml(indent=2) }}

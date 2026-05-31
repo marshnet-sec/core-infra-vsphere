@@ -1,0 +1,12 @@
+---
+# nextcloud.yml — Configure the Nextcloud-Server (Docker Compose: Nextcloud fpm
+# + nginx + Postgres + Redis; user data on TrueNAS NFS /mnt/POOL01/nextcloud).
+- name: Configure Nextcloud Server
+  hosts: stack_nextcloud
+  become: true
+  roles:
+    - common
+    - nextcloud
+    - monitoring_client
+    - crowdsec_agent
+    - backup_client

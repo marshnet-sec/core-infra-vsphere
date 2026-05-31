@@ -1,0 +1,11 @@
+---
+# unifi.yml — Configure the UniFi-Server (UniFi OS Server — Wi-Fi AP controller)
+- name: Configure UniFi Server
+  hosts: stack_unifi
+  become: true
+  roles:
+    - common
+    - unifi_controller
+    - monitoring_client
+    - crowdsec_agent
+    - backup_client

@@ -1,0 +1,37 @@
+---
+# roles/backup_client/tasks/main.yml
+
+- name: Include Restic installation tasks
+  import_tasks: install.yml
+  tags: [restic, backup, setup]
+
+- name: Check if backup server (MinIO) is reachable
+  wait_for:
+    host: "{{ backup_server_ip }}"
+    port: "{{ backup_minio_port }}"
+    timeout: 5
+    state: started
+  register: backup_server_reachable
+  ignore_errors: true
+  changed_when: false
+  tags: [restic, backup, setup, timer]
+
+- name: Warn if backup server is not reachable
+  debug:
+    msg: "Backup server {{ backup_server_ip }}:{{ backup_minio_port }} is not reachable — skipping repo and timer setup"
+  when: backup_server_reachable.failed | default(false)
+  tags: [restic, backup, setup, timer]
+
+- name: Include Restic repository initialisation tasks
+  import_tasks: repo.yml
+  tags: [restic, backup, setup]
+  when:
+    - backup_paths | length > 0
+    - not (backup_server_reachable.failed | default(false))
+
+- name: Include systemd timer tasks for scheduled backups
+  import_tasks: timer.yml
+  tags: [restic, backup, timer]
+  when:
+    - backup_paths | length > 0
+    - not (backup_server_reachable.failed | default(false))

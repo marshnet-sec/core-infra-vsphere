@@ -1,0 +1,144 @@
+# roles/vault/tasks/docker.yml
+# Same shape as the other Docker-based roles (keycloak, nextcloud).
+# Idempotent: re-running on a host that already has Docker is a no-op.
+---
+- name: Install required packages for Docker
+  apt:
+    name:
+      - apt-transport-https
+      - ca-certificates
+      - curl
+      - gnupg
+      - lsb-release
+      - python3-pip
+      - python3-docker
+    state: present
+    update_cache: yes
+  become: yes
+
+- name: Create keyrings directory
+  file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: '0755'
+  become: yes
+
+- name: Add Docker GPG key
+  shell: |
+    curl -fsSL https://download.docker.com/linux/debian/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+    chmod a+r /etc/apt/keyrings/docker.gpg
+  args:
+    creates: /etc/apt/keyrings/docker.gpg
+  become: yes
+
+- name: Get Debian codename
+  command: lsb_release -cs
+  register: debian_codename
+  changed_when: false
+
+- name: Add Docker repository
+  copy:
+    content: |
+      deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/debian {{ debian_codename.stdout }} stable
+    dest: /etc/apt/sources.list.d/docker.list
+    mode: '0644'
+  become: yes
+
+- name: Update apt cache after adding Docker repo
+  apt:
+    update_cache: yes
+  become: yes
+
+- name: Install Docker packages
+  apt:
+    name:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-buildx-plugin
+      - docker-compose-plugin
+    state: present
+  become: yes
+
+- name: Ensure Docker service is started and enabled
+  systemd:
+    name: docker
+    state: started
+    enabled: yes
+    daemon_reload: yes
+  become: yes
+
+- name: Add ansible user to docker group
+  user:
+    name: "{{ ansible_user }}"
+    groups: docker
+    append: yes
+  become: yes
+
+- name: Create Docker daemon configuration
+  copy:
+    content: |
+      {
+        "log-driver": "json-file",
+        "log-opts": {
+          "max-size": "10m",
+          "max-file": "3"
+        },
+        "storage-driver": "overlay2"
+      }
+    dest: /etc/docker/daemon.json
+    mode: '0644'
+  become: yes
+  notify: Restart Docker
+
+- name: Flush handlers to apply Docker restart before compose deploy
+  meta: flush_handlers
+
+- name: Install Vault CLI (for operator + bootstrap tasks)
+  block:
+    - name: Check existing Vault CLI version
+      command: vault version
+      register: vault_cli_check
+      failed_when: false
+      changed_when: false
+
+    - name: Download + install Vault CLI
+      when: vault_cli_check.rc != 0 or vault_version not in (vault_cli_check.stdout | default(''))
+      become: yes
+      block:
+        - name: Download Vault CLI archive
+          get_url:
+            url: "https://releases.hashicorp.com/vault/{{ vault_version }}/vault_{{ vault_version }}_linux_amd64.zip"
+            dest: "/tmp/vault_{{ vault_version }}.zip"
+            mode: '0644'
+
+        - name: Install unzip (for extracting Vault CLI)
+          apt:
+            name: unzip
+            state: present
+
+        - name: Extract Vault CLI
+          unarchive:
+            src: "/tmp/vault_{{ vault_version }}.zip"
+            dest: /usr/local/bin
+            remote_src: yes
+            mode: '0755'
+
+        - name: Remove Vault CLI archive
+          file:
+            path: "/tmp/vault_{{ vault_version }}.zip"
+            state: absent
+
+- name: Create vault group (used for /etc/vault.d perms)
+  group:
+    name: vault
+    state: present
+    system: yes
+  become: yes
+
+- name: Add ansible user to vault group (lets operator read /etc/vault.d/* over SSH)
+  user:
+    name: "{{ ansible_user }}"
+    groups: vault
+    append: yes
+  become: yes

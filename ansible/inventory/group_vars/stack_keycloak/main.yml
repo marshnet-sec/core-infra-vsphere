@@ -1,0 +1,35 @@
+---
+# group_vars/stack_keycloak/main.yml
+# Variables for the Keycloak-Server stack (stack_keycloak group).
+
+# ── Monitoring client ──────────────────────────────────────────────────────────
+monitoring_has_docker: true
+monitoring_wazuh_groups: "default,keycloak"
+monitoring_fim_extra_paths:
+  - /opt/keycloak/import
+  - /opt/keycloak/data
+monitoring_log_extra_files:
+  - { format: "syslog", location: "/var/log/docker.log" }
+
+# ── Backup client ──────────────────────────────────────────────────────────────
+# Two things need protecting:
+#   1. Postgres (realms, users, client secrets, credentials) — consistent
+#      dump via pre-hook (snapshotting a live PG data dir is not safe).
+#   2. The realm import JSON + the keycloak data dir (contains h2-less
+#      signing keys + any runtime artefacts). Mostly belt-and-braces since
+#      the realm JSON is reproducible from Ansible, but catches manual
+#      admin-console edits that never made it back into git.
+backup_bucket:       "stack-keycloak"
+backup_timer_offset: "50"   # 01:50 daily
+backup_paths:
+  - /opt/keycloak/import
+  - /opt/keycloak/data
+  - /opt/keycloak/db-dump
+
+backup_pre_hook: >-
+  /bin/sh -c 'mkdir -p /opt/keycloak/db-dump &&
+  docker exec keycloak-db pg_dump -U keycloak -d keycloak
+  > /opt/keycloak/db-dump/keycloak.sql'
+
+backup_excludes:
+  - /opt/keycloak/db

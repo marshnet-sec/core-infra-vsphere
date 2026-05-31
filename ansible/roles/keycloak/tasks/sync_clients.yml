@@ -1,0 +1,201 @@
+# roles/keycloak/tasks/sync_clients.yml
+#
+# Reconcile the `keycloak_clients` list into the *running* Keycloak's
+# `homelab` realm via kcadm.sh. This is the "brownfield" counterpart to
+# `--import-realm`: when Keycloak was deployed BEFORE a new client
+# (e.g. the Phase 2 oauth2-proxy-* additions) landed in
+# defaults/main.yml, the bootstrap realm JSON is a no-op (import is
+# skipped once the realm exists). This task closes that gap.
+#
+# Triggered by `make sync-keycloak-clients` (TAGS=clients). Safe to
+# re-run — each client is an upsert on clientId.
+#
+# What this does NOT do:
+#   - Delete clients that exist in Keycloak but NOT in the list. That's
+#     deliberate: manual clients created in the admin UI survive a sync.
+#   - Touch users, realm roles, or any realm-level config. Only clients.
+---
+- name: Make kcadm.sh shorthand available as an in-container alias
+  # Rather than repeating the full `docker exec keycloak
+  # /opt/keycloak/bin/kcadm.sh …` incantation 10+ times, wrap it once.
+  # The facts only live for this play so no global pollution.
+  set_fact:
+    _kcadm: "docker exec keycloak /opt/keycloak/bin/kcadm.sh"
+  tags: [clients]
+
+- name: Authenticate kcadm against the local admin realm
+  # The admin password comes from secrets.env via group_vars — same one
+  # used for the /admin/ UI login. kcadm stores a short-lived token
+  # in /opt/keycloak/.keycloak/kcadm.config inside the container;
+  # subsequent kcadm commands reuse it.
+  shell: >
+    {{ _kcadm }} config credentials
+    --server http://localhost:{{ keycloak_http_port }}
+    --realm master
+    --user {{ keycloak_admin_user }}
+    --password '{{ keycloak_admin_password }}'
+  become: yes
+  changed_when: false
+  no_log: true
+  tags: [clients]
+
+# kcadm exits 0 if the client exists, non-zero otherwise. Capture per-client
+# so the next task can branch on create-vs-update without a second round
+# of Keycloak API calls per client.
+- name: Check whether each client already exists in the homelab realm
+  shell: >
+    {{ _kcadm }} get clients
+    -r {{ keycloak_realm_name }}
+    -q clientId={{ item.id }}
+    --fields id,clientId
+    --format csv --noquotes
+  loop: "{{ keycloak_clients }}"
+  loop_control:
+    label: "{{ item.id }}"
+  register: _client_lookup
+  changed_when: false
+  # kcadm returns empty-stdout (not an error) when the client doesn't
+  # exist, so we don't need failed_when handling.
+  become: yes
+  tags: [clients]
+
+# The `--set` pairs below map directly to the fields in
+# ansible/roles/keycloak/defaults/main.yml:keycloak_clients. If you add a
+# new field there, add a matching --set here so the sync actually writes
+# it. Redirect URIs must be passed as JSON (kcadm requires quoted inner
+# strings), hence the `-s 'redirectUris=[…]'` form.
+- name: Create any client that doesn't exist yet
+  shell: |
+    {{ _kcadm }} create clients -r {{ keycloak_realm_name }} \
+      -s clientId={{ item.item.id }} \
+      -s enabled=true \
+      -s protocol=openid-connect \
+      -s publicClient=false \
+      -s standardFlowEnabled=true \
+      -s directAccessGrantsEnabled=false \
+      -s serviceAccountsEnabled=false \
+      -s secret='{{ item.item.secret }}' \
+      -s rootUrl={{ item.item.root_url }} \
+      -s baseUrl={{ item.item.root_url }} \
+      -s 'redirectUris={{ item.item.redirect_uris | to_json }}' \
+      -s 'webOrigins=["+"]' \
+      -s 'attributes."post.logout.redirect.uris"={{ (item.item.post_logout_redirect_uris | default(["+"])) | join("##") }}'
+  loop: "{{ _client_lookup.results }}"
+  loop_control:
+    label: "{{ item.item.id }}"
+  when:
+    # kcadm's --format csv --noquotes emits ZERO rows when not found,
+    # one row (`<uuid>,clientId`) when found. No header row. So empty
+    # stdout == doesn't exist.
+    - item.stdout | trim | length == 0
+    - item.item.secret | length > 0     # skip if secret not yet in secrets.env
+  register: _client_create
+  changed_when: _client_create.rc == 0
+  become: yes
+  no_log: true
+  tags: [clients]
+
+# For clients that already exist we only refresh the fields that tend to
+# drift: the secret, the redirect URIs, and the root/base URLs. We
+# deliberately don't touch `enabled` or protocol flags — those are manual
+# in the admin UI if someone needs to disable a client.
+- name: Refresh existing clients' secret + redirect URIs
+  # kcadm's `update clients/<uuid>` path needs the internal UUID (not
+  # clientId). Lookup stdout is a single line `<uuid>,clientId` when the
+  # client exists (no header), so the first column is the UUID directly.
+  shell: |
+    CLIENT_UUID="$(echo '{{ item.stdout | trim }}' | cut -d, -f1)"
+    {{ _kcadm }} update clients/$CLIENT_UUID -r {{ keycloak_realm_name }} \
+      -s secret='{{ item.item.secret }}' \
+      -s rootUrl={{ item.item.root_url }} \
+      -s baseUrl={{ item.item.root_url }} \
+      -s 'redirectUris={{ item.item.redirect_uris | to_json }}' \
+      -s 'attributes."post.logout.redirect.uris"={{ (item.item.post_logout_redirect_uris | default(["+"])) | join("##") }}'
+  loop: "{{ _client_lookup.results }}"
+  loop_control:
+    label: "{{ item.item.id }}"
+  when:
+    - item.stdout | trim | length > 0
+    - item.item.secret | length > 0   # don't overwrite a real secret with '' from a blank env var
+  register: _client_update
+  changed_when: _client_update.rc == 0
+  become: yes
+  no_log: true
+  tags: [clients]
+
+# ── Audience protocol mapper ─────────────────────────────────────────────────
+# Without this, Keycloak's access_token `aud` claim is [account,
+# realm-management] for every client. oauth2-proxy validates audience
+# strictly and rejects any token whose aud doesn't contain its own
+# clientId (500: "audience does not match with any of allowed
+# audiences"). We add a per-client Audience Mapper so each client's
+# tokens have ONLY its own clientId in aud — a token for
+# oauth2-proxy-prometheus cannot be replayed against oauth2-proxy-alertmanager.
+#
+# Fresh deploys get this from the realm JSON template; this block is
+# the brownfield catch-up for clients created BEFORE the mapper was
+# part of the bootstrap. kcadm create returns an error if a mapper
+# with the same name already exists — we key the mapper name off the
+# client id (`audience-<clientId>`) and tolerate the "already exists"
+# error with failed_when.
+
+- name: Re-lookup clients AFTER create/update (UUIDs for newly-created ones)
+  # The initial lookup predated any creates, so its UUIDs are stale for
+  # brand-new clients. Re-run now that every client is guaranteed to
+  # exist, and use THIS result for mapper upserts.
+  shell: >
+    {{ _kcadm }} get clients
+    -r {{ keycloak_realm_name }}
+    -q clientId={{ item.id }}
+    --fields id,clientId
+    --format csv --noquotes
+  loop: "{{ keycloak_clients }}"
+  loop_control:
+    label: "{{ item.id }}"
+  register: _client_lookup_post
+  changed_when: false
+  become: yes
+  tags: [clients]
+
+- name: Ensure each client has an Audience protocol mapper adding its own clientId to aud
+  # `kcadm create` returns 409 if the mapper already exists; we swallow
+  # that so the task stays idempotent.
+  shell: |
+    set -o pipefail
+    CLIENT_UUID="$(echo '{{ item.stdout | trim }}' | cut -d, -f1)"
+    {{ _kcadm }} create clients/$CLIENT_UUID/protocol-mappers/models \
+      -r {{ keycloak_realm_name }} \
+      -b '{
+        "name": "audience-{{ item.item.id }}",
+        "protocol": "openid-connect",
+        "protocolMapper": "oidc-audience-mapper",
+        "consentRequired": false,
+        "config": {
+          "included.client.audience": "{{ item.item.id }}",
+          "id.token.claim": "false",
+          "access.token.claim": "true",
+          "introspection.token.claim": "true"
+        }
+      }' 2>&1
+  loop: "{{ _client_lookup_post.results }}"
+  loop_control:
+    label: "{{ item.item.id }}"
+  when: item.stdout | trim | length > 0
+  register: _audience_mapper
+  # Success = creation OK; also success if kcadm complains "already
+  # exists". Anything else is a real failure.
+  changed_when: "'Created' in _audience_mapper.stdout"
+  failed_when:
+    - _audience_mapper.rc != 0
+    - "'Protocol mapper exists' not in _audience_mapper.stdout"
+  become: yes
+  tags: [clients]
+
+- name: Print a one-line summary of what changed
+  debug:
+    msg: >-
+      Keycloak client sync:
+      created={{ _client_create.results | default([]) | selectattr('changed', 'defined') | selectattr('changed') | list | length }},
+      updated={{ _client_update.results | default([]) | selectattr('changed', 'defined') | selectattr('changed') | list | length }},
+      skipped={{ keycloak_clients | length - (_client_create.results | default([]) | selectattr('changed', 'defined') | selectattr('changed') | list | length) - (_client_update.results | default([]) | selectattr('changed', 'defined') | selectattr('changed') | list | length) }}
+  tags: [clients]

@@ -1,0 +1,16 @@
+# roles/vaultwarden/tasks/directories.yml
+# vaultwarden/server runs as UID/GID 0 inside the container by default.
+# We don't override that; the data dir is bind-mounted root-owned.
+---
+- name: Create Vaultwarden directories
+  file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0750'
+    owner: root
+    group: root
+  loop:
+    - "{{ vaultwarden_base_dir }}"
+    - "{{ vaultwarden_data_dir }}"
+    - "{{ vaultwarden_backup_dir }}"
+  become: yes

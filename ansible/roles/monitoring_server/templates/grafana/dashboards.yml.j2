@@ -1,0 +1,15 @@
+# Grafana dashboard provisioning
+# Managed by Ansible — do not edit manually
+
+apiVersion: 1
+
+providers:
+  - name: 'Homelab Infrastructure'
+    orgId: 1
+    folder: 'Homelab'
+    type: file
+    disableDeletion: false
+    editable: true
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false

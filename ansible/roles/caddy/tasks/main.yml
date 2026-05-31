@@ -1,0 +1,5 @@
+---
+# roles/caddy/tasks/main.yml
+
+- name: Deploy Caddy reverse proxy
+  import_tasks: caddy.yml

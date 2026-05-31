@@ -1,0 +1,47 @@
+---
+# roles/unifi_controller/defaults/main.yml
+
+# =====================================================
+# UNIFI OS SERVER
+# =====================================================
+# UniFi OS Server is the current Ubiquiti-recommended self-hosted controller
+# (supersedes the legacy "UniFi Network Application" .deb package).
+# It ships as a podman-based installer binary from fw-download.ubnt.com.
+#
+# Installer URL / version: overridden via versions.env
+# (UNIFI_OS_SERVER_VERSION + UNIFI_OS_SERVER_URL exported by the Makefile).
+# Obtain the latest from: https://ui.com/download/releases/unifi-os-server
+
+unifi_os_server_version: "{{ lookup('env', 'UNIFI_OS_SERVER_VERSION') | default('5.0.6', true) }}"
+unifi_os_server_url:     "{{ lookup('env', 'UNIFI_OS_SERVER_URL')     | default('https://fw-download.ubnt.com/data/unifi-os-server/1856-linux-x64-5.0.6-33f4990f-6c68-4e72-9d9c-477496c22450.6-x64', true) }}"
+
+unifi_os_server_src_dir: /usr/local/src/unifiserver
+unifi_os_server_service: uosserver
+
+# Packages required by the UniFi OS Server installer (podman-based runtime).
+unifi_os_server_packages:
+  - podman
+  - uidmap
+  - slirp4netns
+  - iptables
+  - curl
+  - wget
+  - ca-certificates
+
+# Primary web UI port (HTTPS) exposed by UniFi OS Server.
+unifi_web_port: 11443
+
+# =====================================================
+# FIREWALL PORTS
+# =====================================================
+# Reference: https://help.ui.com/hc/en-us/articles/218506997
+unifi_firewall_ports:
+  - { port: "{{ unifi_web_port }}", proto: tcp, comment: "UniFi OS Server Web UI (HTTPS)" }
+  - { port: "8080",  proto: tcp, comment: "UniFi device inform / HTTP portal" }
+  - { port: "8443",  proto: tcp, comment: "UniFi legacy HTTPS controller UI" }
+  - { port: "8880",  proto: tcp, comment: "UniFi HTTP guest portal redirect" }
+  - { port: "8843",  proto: tcp, comment: "UniFi HTTPS guest portal redirect" }
+  - { port: "6789",  proto: tcp, comment: "UniFi throughput / device adoption" }
+  - { port: "3478",  proto: udp, comment: "UniFi STUN" }
+  - { port: "5514",  proto: udp, comment: "UniFi remote syslog" }
+  - { port: "10001", proto: udp, comment: "UniFi AP discovery" }

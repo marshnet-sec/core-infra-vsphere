@@ -1,0 +1,115 @@
+# Managed by Ansible — do not edit manually.
+# oauth2-proxy — one isolated container per protected upstream.
+#
+# Each container:
+#   - Authenticates against Keycloak with its OWN client_id + client_secret
+#     (so a secret leak is blast-scoped to a single service).
+#   - Sets a cookie pinned to the exact FQDN (--cookie-domain=<domain>)
+#     so session cookies do NOT flow between services.
+#   - Exposes /oauth2/auth on port 4180+N on the Caddy network — Caddy's
+#     forward_auth directive calls it on every upstream request.
+#   - Proxies authenticated traffic to the real upstream backend.
+#
+# Re-rendered by the oauth2_proxy role whenever forward_auth_services
+# changes. `docker compose up -d --remove-orphans` (run after render)
+# is what deletes containers for services that got removed from the list.
+
+{# docker compose requires `services` to be a non-empty mapping. When
+   forward_auth_services is empty (no oauth2-proxy containers enabled),
+   emit an explicit empty-mapping stub so `docker compose up -d
+   --remove-orphans` doesn't bail with "services must be a mapping". The
+   tear-down task in compose.yml uses `docker compose down` in that case
+   to clean up anything still running. #}
+{% if forward_auth_services | length == 0 %}
+services: {}
+{% else %}
+services:
+{% for svc in forward_auth_services %}
+{%   set s = oauth2_proxy_catalog[svc] %}
+{%   set skip_auth = (oauth2_proxy_skip_auth_regex + (oauth2_proxy_skip_auth_extra[svc] | default([]))) %}
+  oauth2-proxy-{{ svc }}:
+    image: {{ oauth2_proxy_image }}
+    container_name: oauth2-proxy-{{ svc }}
+    restart: unless-stopped
+    command:
+      # ── OIDC provider (Keycloak) ──
+      - --provider=keycloak-oidc
+      - --oidc-issuer-url={{ oauth2_proxy_oidc_issuer_url }}
+      - --client-id={{ s.client_id }}
+      - --redirect-url=https://{{ s.domain }}/oauth2/callback
+      # Accept Keycloak's RS256 tokens. `code_challenge_method=S256`
+      # enables PKCE for the Authorization Code flow; extra defence-in-depth
+      # on top of the confidential-client flow.
+      - --code-challenge-method=S256
+      - --scope=openid email profile
+      # ── Listening / upstream ──
+      # oauth2-proxy acts as the reverse proxy to the real upstream AFTER
+      # authentication. Caddy proxies ALL traffic for {{ s.domain }} here,
+      # and oauth2-proxy either returns the upstream response, or redirects
+      # unauthenticated users to Keycloak.
+      - --http-address=0.0.0.0:4180
+      - --upstream={{ s.upstream }}
+      # When behind a reverse proxy, we MUST tell oauth2-proxy so it trusts
+      # X-Forwarded-Proto/Host from Caddy. Without this, /oauth2/start
+      # builds http:// redirect URLs and Keycloak rejects the callback.
+      - --reverse-proxy=true
+      # Surface the real client IP in oauth2-proxy logs via the header
+      # Caddy set. This is purely cosmetic (nicer audit log); the
+      # actual X-Forwarded-* trust comes from --reverse-proxy=true.
+      - --real-client-ip-header=X-Forwarded-For
+      # DO NOT set --trusted-ip. That flag reads "trust the client IP to
+      # skip authentication" — NOT "trust X-Forwarded-For from this
+      # upstream proxy". Setting it to 0.0.0.0/0 is a total auth
+      # bypass (every request gets forwarded to the upstream without
+      # login). There is no need to list Caddy as a trusted IP for
+      # header-forwarding purposes — --reverse-proxy=true alone does that.
+      # ── Cookie — pinned to the exact FQDN for strict isolation ──
+      - --cookie-name=_oauth2_proxy_{{ svc }}
+      - --cookie-domain={{ s.domain }}
+      - --cookie-secure=true
+      - --cookie-httponly=true
+      - --cookie-samesite=lax
+      - --cookie-refresh=1h
+      - --cookie-expire=8h
+      # ── Session behaviour ──
+      - --email-domain=*         # accept any email from the realm (the
+                                 # realm itself is the trust boundary)
+      - --skip-provider-button=true
+      - --pass-access-token=true
+      - --pass-authorization-header=true
+      - --set-xauthrequest=true
+      - --set-authorization-header=true
+{% for pattern in skip_auth %}
+      - --skip-auth-regex={{ pattern }}
+{% endfor %}
+    environment:
+      # oauth2-proxy reads CLIENT_SECRET and COOKIE_SECRET from env
+      # (never from command-line flags — flags end up in `ps` / docker
+      # inspect output). Client secret comes from secrets.env via
+      # group_vars; cookie secret comes from the on-device file.
+      - OAUTH2_PROXY_CLIENT_SECRET={{ s.client_secret }}
+      - OAUTH2_PROXY_COOKIE_SECRET={{ oauth2_proxy_cookie_secrets[svc] }}
+    networks:
+      - {{ oauth2_proxy_docker_network }}
+    # Bind the per-service port to 127.0.0.1 only. External traffic goes
+    # through Caddy; this port exists so `curl http://127.0.0.1:{{ s.port }}/ping`
+    # from the host works for debugging. NOT exposed to the LAN.
+    ports:
+      - "127.0.0.1:{{ s.port }}:4180"
+    healthcheck:
+      # The oauth2-proxy image is distroless (only /bin/oauth2-proxy, no
+      # shell/wget/curl). Use the host-exposed port to check liveness from
+      # the Docker daemon via a shell on the host rather than inside the
+      # container. NONE disables the broken wget check; use
+      # `curl -sf http://127.0.0.1:{{ s.port }}/ping` from the host instead.
+      test: ["NONE"]
+{% endfor %}
+{% endif %}
+
+networks:
+  {{ oauth2_proxy_docker_network }}:
+    external: true
+    # The Caddy role creates this network. If oauth2-proxy is running
+    # but Caddy isn't (single-host setup, shouldn't happen), `docker
+    # compose up` will fail loudly rather than silently creating a
+    # second network with the same name.

@@ -1,0 +1,74 @@
+# roles/nextcloud/tasks/oidc.yml
+# Install + configure the bundled `user_oidc` app so Nextcloud federates
+# login to Keycloak. Idempotent: `occ app:install` is a no-op if already
+# installed, and `occ user_oidc:provider` updates the existing provider if
+# the ID already exists.
+#
+# IMPORTANT: Nextcloud does NOT delete the local admin account when OIDC is
+# turned on — keep the local admin password (NEXTCLOUD_ADMIN_PASSWORD) as a
+# break-glass. If OIDC breaks (Keycloak down, client secret rotated),
+# append `?direct=1` to the login URL to fall back to local auth.
+---
+# Nextcloud's DnsPinMiddleware refuses outbound HTTP to RFC1918 addresses by
+# default ("Host ... violates local access rules"). Since Keycloak lives on
+# the same private VLAN (10.10.40.5 via Caddy → 10.10.40.60), the OIDC
+# discovery fetch fails without this. The flag is safe: Keycloak is the only
+# internal endpoint user_oidc will hit.
+- name: Allow Nextcloud to reach internal OIDC provider (RFC1918)
+  command: >
+    docker exec -u www-data nextcloud-app
+    php /var/www/html/occ config:system:set allow_local_remote_servers --value=true --type=boolean
+  register: occ_allow_local
+  changed_when: "'updated' in occ_allow_local.stdout or 'set to' in occ_allow_local.stdout"
+  become: yes
+
+- name: Ensure user_oidc app is installed
+  command: >
+    docker exec -u www-data nextcloud-app
+    php /var/www/html/occ app:install user_oidc
+  register: occ_install
+  changed_when: "'already installed' not in occ_install.stdout and occ_install.rc == 0"
+  failed_when: occ_install.rc != 0 and 'already installed' not in occ_install.stdout
+  become: yes
+
+- name: Ensure user_oidc app is enabled
+  command: >
+    docker exec -u www-data nextcloud-app
+    php /var/www/html/occ app:enable user_oidc
+  register: occ_enable
+  changed_when: "'already enabled' not in occ_enable.stdout"
+  become: yes
+
+# `user_oidc:provider` upserts by identifier. The --discoveryuri flag is the
+# single most important setting — it points Nextcloud at Keycloak's OIDC
+# discovery document, from which every other endpoint is derived.
+# The login screen button defaults to "Login with <identifier>" — i.e.
+# "Login with keycloak" — because user_oidc has no `--name` flag. The button
+# text is sourced from the `user_oidc.login_label` system value (see
+# apps/user_oidc/lib/AlternativeLogin/AlternativeLoginProvider.php). Set it
+# explicitly to the human-friendly provider name.
+- name: Set Nextcloud SSO login button label
+  command: >
+    docker exec -u www-data nextcloud-app
+    php /var/www/html/occ config:system:set user_oidc login_label
+      --value={{ ('Login with ' + nextcloud_oidc_provider_name) | quote }}
+  register: occ_login_label
+  changed_when: "'updated' in occ_login_label.stdout or 'set to' in occ_login_label.stdout"
+  become: yes
+
+- name: Register Keycloak as an OIDC provider in Nextcloud
+  command: >
+    docker exec -u www-data nextcloud-app
+    php /var/www/html/occ user_oidc:provider {{ nextcloud_oidc_provider_id }}
+      --clientid={{ nextcloud_oidc_client_id }}
+      --clientsecret={{ nextcloud_oidc_client_secret }}
+      --discoveryuri={{ nextcloud_oidc_discovery_url }}
+      --scope="openid profile email"
+      --unique-uid={{ nextcloud_oidc_unique_uid }}
+      --mapping-uid={{ nextcloud_oidc_uid_claim }}
+      --mapping-display-name=name
+      --mapping-email=email
+  register: occ_provider
+  changed_when: "'updated' in occ_provider.stdout or 'created' in occ_provider.stdout"
+  become: yes
+  no_log: true  # client secret in the command line

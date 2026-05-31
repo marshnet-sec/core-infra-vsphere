@@ -1,0 +1,36 @@
+# Docker Compose for Caddy Reverse Proxy
+# Managed by Ansible - Do not edit manually
+#
+# Wildcard TLS: *.{{ caddy_base_domain }} via Cloudflare DNS-01
+
+services:
+  caddy:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - {{ caddy_config_dir }}/Caddyfile:/etc/caddy/Caddyfile:ro
+      - {{ caddy_data_dir }}:/data
+      - {{ caddy_config_dir }}:/config
+    environment:
+      - CLOUDFLARE_API_TOKEN={{ caddy_cloudflare_api_token }}
+{% if caddy_acme_ca %}
+      - CADDY_ACME_CA={{ caddy_acme_ca }}
+{% endif %}
+    networks:
+      - {{ caddy_docker_network }}
+    healthcheck:
+      test: ["CMD", "caddy", "version"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+networks:
+  {{ caddy_docker_network }}:
+    external: true

@@ -1,0 +1,32 @@
+---
+# forward_auth.yml — Phase 2 oauth2-proxy state file
+#
+# THIS FILE IS THE AUTHORITATIVE LIST of which upstreams sit behind
+# oauth2-proxy / Caddy forward_auth. Managed by:
+#   make enable-forward-auth  SERVICE=<name>   (appends)
+#   make disable-forward-auth SERVICE=<name>   (removes)
+#   make enable-forward-auth  SERVICE=all      (every Phase 2 service)
+#   make disable-forward-auth SERVICE=all      (none — global off-switch)
+#
+# Kept in group_vars/stack_provisioner so both the Caddy template and the
+# oauth2_proxy role see the same list without extra_vars gymnastics.
+#
+# On first provision, this file ships empty — `make deploy STACK=provisioner`
+# brings up Caddy with NOTHING behind forward_auth. You flip services on
+# manually, one at a time, after Keycloak is up and its client secrets are
+# filled in secrets.env.
+#
+# Safe to edit by hand if you need to (e.g. merging the state file from a
+# git branch); just run `make ansible STACK=provisioner` afterwards.
+#
+# Valid service names (must be keys in oauth2_proxy_catalog):
+#   prometheus alertmanager minio
+#
+# Global off-switch — set to false to tear down EVERY oauth2-proxy
+# container and strip EVERY forward_auth block from the Caddyfile, even
+# if the list below is non-empty. Use this as an emergency kill switch
+# when Keycloak is down and users can't log in anywhere.
+oauth2_proxy_enabled: true
+
+# The active list. KEEP EMPTY BY DEFAULT. Managed by make targets.
+forward_auth_services: []

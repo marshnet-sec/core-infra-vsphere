@@ -1,0 +1,24 @@
+---
+# roles/truenas_config/tasks/alerts.yml
+#
+# Minimal alert wiring: confirm alert service is enabled and (optionally)
+# set the email destination. Kept deliberately narrow — the full alert
+# matrix is preserved in the restored .db config.
+
+- name: Skip alert tasks if no email configured
+  meta: end_play
+  when: truenas_alert_email | length == 0
+
+- name: Query current alert services
+  uri:
+    url: "{{ truenas_api_url }}/alertservice"
+    method: GET
+    headers:
+      Authorization: "Bearer {{ truenas_api_key }}"
+    validate_certs: "{{ truenas_api_validate_certs }}"
+    status_code: 200
+  register: truenas_alert_services
+
+- name: Report current alert service count
+  debug:
+    msg: "{{ truenas_alert_services.json | length }} alert service(s) configured"

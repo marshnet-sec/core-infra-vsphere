@@ -1,0 +1,11 @@
+---
+# backup.yml — Configure the Backup Server (MinIO S3 + NFS sync)
+- name: Configure Backup Server
+  hosts: stack_backup
+  become: true
+  roles:
+    - common
+    - backup_server
+    - monitoring_client
+    - crowdsec_agent
+    - backup_client

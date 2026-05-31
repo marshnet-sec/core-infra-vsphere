@@ -1,0 +1,33 @@
+# roles/common/defaults/main.yml
+---
+common_packages:
+  - curl
+  - git
+  - wget
+  - vim
+  - htop
+  - net-tools
+  - unzip
+  - jq
+  - python3
+  - python3-pip
+  - bzip2
+  - parted
+
+ssh_port: 22
+
+# ── Internal CA trust ────────────────────────────────────────────────────────
+# When true, pulls the Vault PKI root cert and installs it into the system
+# trust store. Default ON so once Vault PKI is bootstrapped
+# (`make vault-pki-bootstrap`), the next `make ansible STACK=all` quietly
+# distributes the root to every VM. The task itself silently skips when
+# Vault PKI is unreachable, so a fresh estate where PKI hasn't been
+# bootstrapped yet doesn't fail — see internal-ca.yml.
+#
+# URL: direct HTTP to Vault on the internal VLAN. Deliberately not the
+# Caddy URL (https://vault.int.example.com/...) — that path depends on
+# DNS overrides on OPNsense + Caddy being up, neither of which is
+# guaranteed on day 0. The data is a public root cert; HTTP-over-LAN is
+# fine. Override here if Vault is reached via a different host/port.
+internal_ca_enabled: true
+internal_ca_root_url: "http://{{ vault_server_ip | default('10.10.40.65') }}:8200/v1/pki/ca/pem"

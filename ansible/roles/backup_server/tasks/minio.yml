@@ -1,0 +1,191 @@
+---
+# roles/backup_server/tasks/minio.yml
+# Deploys MinIO via Docker Compose, creates S3 buckets, installs systemd service.
+# Uses plain shell/command calls (same Compose pattern as the other roles —
+# no community.docker collection required).
+
+- name: Create MinIO directories
+  file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0750'
+  loop:
+    - "{{ minio_base_dir }}"
+    - "{{ minio_data_dir }}"
+    - "{{ minio_config_dir }}"
+  become: yes
+
+- name: Template MinIO docker-compose.yml
+  template:
+    src: docker-compose.yml.j2
+    dest: "{{ minio_base_dir }}/docker-compose.yml"
+    owner: root
+    group: root
+    mode: '0640'
+  become: yes
+  register: minio_compose_template
+  # oidc tag is load-bearing: the transition to env-var-free OIDC (the
+  # compose template stopped embedding MINIO_IDENTITY_OPENID_* vars) must
+  # re-render compose and recreate the container under `--tags oidc`,
+  # otherwise the stale `(default)` provider from old env vars sticks
+  # around and collides with the named `keycloak` provider.
+  tags: [oidc, config]
+
+- name: Pull MinIO image
+  command: docker compose pull
+  args:
+    chdir: "{{ minio_base_dir }}"
+  become: yes
+  changed_when: false
+
+- name: Start MinIO via docker compose
+  # --force-recreate only when the template changed (so normal runs don't
+  # churn the container needlessly, but an oidc-flag flip does).
+  command: >
+    docker compose up -d --remove-orphans
+    {{ '--force-recreate' if minio_compose_template.changed | default(false) else '' }}
+  args:
+    chdir: "{{ minio_base_dir }}"
+  become: yes
+  register: minio_compose_up
+  retries: 2
+  delay: 5
+  until: minio_compose_up.rc == 0
+  tags: [oidc, config]
+
+- name: Install MinIO systemd service
+  template:
+    src: backup-server.service.j2
+    dest: /etc/systemd/system/backup-server.service
+    owner: root
+    group: root
+    mode: '0644'
+  become: yes
+
+- name: Enable and start backup-server systemd service
+  systemd:
+    name: backup-server
+    daemon_reload: yes
+    enabled: yes
+    state: started
+  become: yes
+
+- name: Wait for MinIO API to become available
+  wait_for:
+    host: localhost
+    port: "{{ minio_api_port }}"
+    timeout: 60
+    delay: 5
+  become: yes
+  tags: [oidc, config]
+
+- name: Create MinIO buckets (idempotent via --ignore-existing)
+  shell: |
+    docker run --rm --network host \
+      --entrypoint /bin/sh \
+      "{{ minio_mc_image }}" \
+      -c "
+        mc alias set local http://localhost:{{ minio_api_port }} \
+          '{{ minio_root_user }}' '{{ minio_root_password }}' --api S3v4 && \
+        mc mb --ignore-existing local/{{ item }}
+      "
+  loop: "{{ minio_buckets }}"
+  become: yes
+  changed_when: false
+
+- name: Enable bucket versioning for terraform-states (idempotent)
+  shell: |
+    docker run --rm --network host \
+      --entrypoint /bin/sh \
+      "{{ minio_mc_image }}" \
+      -c "
+        mc alias set local http://localhost:{{ minio_api_port }} \
+          '{{ minio_root_user }}' '{{ minio_root_password }}' --api S3v4 && \
+        mc version enable local/terraform-states
+      "
+  become: yes
+  changed_when: false
+
+# ── OIDC / Keycloak for MinIO (STS only — no browser SSO button) ───────────
+# Driven by `make enable-sso STACK=backup` / `make disable-sso STACK=backup`.
+#
+# IMPORTANT — what this DOES and DOESN'T give you:
+#   ✓ MinIO accepts Keycloak-issued JWTs via the STS
+#     AssumeRoleWithWebIdentity API, so programmatic users can auth with
+#     SSO (`mc` with `--sts-endpoint`, SDKs, Restic+OIDC, etc.).
+#   ✗ A clickable "Login with Homelab SSO" button on the web console
+#     login page. Open-source MinIO RELEASE.2025-xx hard-codes
+#     loginStrategy:"form" and redirectRules:null in /api/v1/login
+#     regardless of OIDC state — the console SSO UI moved to the
+#     Enterprise MinIO Object Store product. Web console login stays on
+#     MINIO_ROOT_USER / MINIO_ROOT_PASSWORD in Phase 1.
+#
+# See docs/runbooks/sso-rollout.md "MinIO console SSO" for the rationale
+# and the Phase 2 plan (oauth2-proxy in front of the console).
+#
+# Why `mc idp openid add` instead of MINIO_IDENTITY_OPENID_* env vars:
+#   Env vars register a nameless `(default)` provider. Mixing that with
+#   `mc idp openid add` gives a hard startup failure
+#   ("Client ID <x> is present with multiple OpenID configurations").
+# So env vars are gone from the compose file and this block is the sole
+# source of truth. The `mc admin service restart` at the end is required
+# — IAM changes don't take effect until MinIO re-initialises.
+- name: Configure Keycloak OIDC provider in MinIO (idempotent)
+  shell: |
+    set -e
+    docker exec minio mc alias set local http://127.0.0.1:{{ minio_api_port }} \
+      '{{ minio_root_user }}' '{{ minio_root_password }}' >/dev/null
+    # `mc idp openid add` errors if the name exists; use `update` for re-runs.
+    # `add` creates the provider in an enabled state on recent MinIO, so no
+    # separate `enable` call is needed — the `enable` subcommand has a
+    # race with the required post-add restart and errors out intermittently.
+    if docker exec minio mc idp openid info local keycloak >/dev/null 2>&1; then
+      docker exec minio mc idp openid update local keycloak \
+        config_url="{{ minio_oidc_config_url }}" \
+        client_id="{{ minio_oidc_client_id }}" \
+        client_secret="{{ minio_oidc_client_secret }}" \
+        display_name="{{ minio_oidc_display_name }}" \
+        scopes="openid,profile,email" \
+        claim_name="preferred_username" \
+        redirect_uri="{{ minio_oidc_redirect_uri }}"
+    else
+      docker exec minio mc idp openid add local keycloak \
+        config_url="{{ minio_oidc_config_url }}" \
+        client_id="{{ minio_oidc_client_id }}" \
+        client_secret="{{ minio_oidc_client_secret }}" \
+        display_name="{{ minio_oidc_display_name }}" \
+        scopes="openid,profile,email" \
+        claim_name="preferred_username" \
+        redirect_uri="{{ minio_oidc_redirect_uri }}"
+    fi
+    docker exec minio mc admin service restart local --json >/dev/null
+  become: yes
+  changed_when: false
+  when: minio_oidc_enabled | default(false) | bool
+  tags: [oidc]
+
+- name: Wait for MinIO to come back up after OIDC config change
+  wait_for:
+    host: localhost
+    port: "{{ minio_api_port }}"
+    timeout: 60
+    delay: 3
+  become: yes
+  when: minio_oidc_enabled | default(false) | bool
+  tags: [oidc]
+
+- name: Remove Keycloak OIDC provider from MinIO (when disabled)
+  shell: |
+    set -e
+    docker exec minio mc alias set local http://127.0.0.1:{{ minio_api_port }} \
+      '{{ minio_root_user }}' '{{ minio_root_password }}' >/dev/null
+    if docker exec minio mc idp openid info local keycloak >/dev/null 2>&1; then
+      docker exec minio mc idp openid rm local keycloak
+      docker exec minio mc admin service restart local --json >/dev/null
+    fi
+  become: yes
+  changed_when: false
+  when: not (minio_oidc_enabled | default(false) | bool)
+  tags: [oidc]

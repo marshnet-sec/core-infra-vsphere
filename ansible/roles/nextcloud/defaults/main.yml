@@ -1,0 +1,126 @@
+---
+# roles/nextcloud/defaults/main.yml
+#
+# Nextcloud server — Docker Compose stack of:
+#   - nextcloud:fpm-alpine   (app server, PHP-FPM)
+#   - nginx:alpine           (front-end web server)
+#   - postgres:16-alpine     (database)
+#   - redis:alpine           (memcache / file locking)
+#
+# User data lives on the TrueNAS NFS share /mnt/POOL01/nextcloud (UID/GID 1007).
+# Nextcloud's own config/apps/themes live on the local VM disk under
+# {{ nextcloud_base_dir }} so the container is portable.
+
+# ── User / group (must match the NFS share owner) ─────────────────────────────
+nextcloud_user:  nextcloud
+nextcloud_group: nextcloud
+nextcloud_uid: 1007
+nextcloud_gid: 1007
+
+# ── Base directories (local to the VM) ────────────────────────────────────────
+nextcloud_base_dir:     /opt/nextcloud
+nextcloud_config_dir:   "{{ nextcloud_base_dir }}/config"
+nextcloud_html_dir:     "{{ nextcloud_base_dir }}/html"
+nextcloud_custom_apps:  "{{ nextcloud_base_dir }}/custom_apps"
+nextcloud_themes_dir:   "{{ nextcloud_base_dir }}/themes"
+nextcloud_nginx_dir:    "{{ nextcloud_base_dir }}/nginx"
+nextcloud_db_dir:       "{{ nextcloud_base_dir }}/db"
+nextcloud_redis_dir:    "{{ nextcloud_base_dir }}/redis"
+
+# ── NFS data share (user files — truenas: /mnt/POOL01/nextcloud) ─────────────
+truenas_ip: "{{ lookup('env', 'TRUENAS_IP') | default('10.10.40.11', true) }}"
+truenas_nfs_share:  "/mnt/POOL01/nextcloud"
+nfs_mount_point:    "/var/nextcloud"
+nfs_mount_options:  "rw,hard,intr,rsize=131072,wsize=131072,timeo=600,retrans=2"
+
+# Nextcloud "datadirectory" lives inside the NFS mount so uploads survive a VM
+# rebuild and are included in the TrueNAS snapshot/replication schedule.
+nextcloud_data_dir: "{{ nfs_mount_point }}/data"
+
+# ── Container images ──────────────────────────────────────────────────────────
+# Nextcloud version comes from NEXTCLOUD_VERSION in versions.env so all
+# pinned versions live in one place. The fpm-alpine variant is the smallest
+# and what nginx is configured to talk to via FastCGI.
+nextcloud_version: "{{ lookup('env', 'NEXTCLOUD_VERSION') | default('33.0.3', true) }}"
+nextcloud_image: "nextcloud:{{ nextcloud_version }}-fpm-alpine"
+nginx_image:     "nginx:alpine"
+postgres_image:  "postgres:16-alpine"
+redis_image:     "redis:alpine"
+
+# ── Docker network ────────────────────────────────────────────────────────────
+docker_network_name: nextcloud-network
+
+# ── External URL / trusted domains ────────────────────────────────────────────
+# Caddy (on the Provisioner) terminates TLS and reverse-proxies to nginx:80.
+nextcloud_external_url: "https://nextcloud.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}"
+nextcloud_trusted_domain: "nextcloud.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}"
+nextcloud_overwrite_cli_url: "{{ nextcloud_external_url }}"
+
+# Caddy (on the Provisioner) sits in front of nginx. Nextcloud must trust it
+# as a reverse proxy so X-Forwarded-* headers are honoured — otherwise CSRF
+# checks see the proxy IP as the client and reject requests like /logout.
+nextcloud_trusted_proxies: "10.10.40.5"
+
+# Nginx listens here; Caddy proxies to http://<vm-ip>:{{ nextcloud_http_port }}
+nextcloud_http_port: 80
+
+# ── Postgres ──────────────────────────────────────────────────────────────────
+nextcloud_db_name:     nextcloud
+nextcloud_db_user:     nextcloud
+nextcloud_db_password: "{{ lookup('env', 'NEXTCLOUD_DB_PASSWORD') | default('', true) }}"
+
+# ── Nextcloud admin (seeded on first boot only) ──────────────────────────────
+nextcloud_admin_user:     "{{ lookup('env', 'NEXTCLOUD_ADMIN_USER') | default('admin', true) }}"
+nextcloud_admin_password: "{{ lookup('env', 'NEXTCLOUD_ADMIN_PASSWORD') | default('', true) }}"
+
+# ── Firewall ──────────────────────────────────────────────────────────────────
+nextcloud_firewall_ports:
+  - { port: "{{ nextcloud_http_port }}", proto: tcp, comment: "Nextcloud nginx (HTTP, Caddy upstream)" }
+
+# ── Memcache (Redis) ──────────────────────────────────────────────────────────
+# `redis` matches the container name on the nextcloud docker network. No auth
+# because the container isn't exposed outside the network.
+nextcloud_redis_host: "redis"
+nextcloud_redis_port: 6379
+
+# ── Locale ────────────────────────────────────────────────────────────────────
+# ISO 3166-1 alpha-2 region used to validate phone numbers in profiles when
+# users omit a country code (e.g. "07700 900123" → +44 7700 900123 with GB).
+nextcloud_default_phone_region: "GB"
+
+# ── Server identifier ─────────────────────────────────────────────────────────
+# Any positive integer; only meaningful in multi-node setups. Single-instance.
+nextcloud_serverid: 1
+
+# ── Background job window ─────────────────────────────────────────────────────
+# Hour (0–23, UTC) when Nextcloud may run heavy daily cron jobs. 02 = 02:00 UTC,
+# i.e. ~03:00 BST / 02:00 GMT — overnight in our timezone.
+nextcloud_maintenance_window_start: 2
+
+# ── PHP upload limits ─────────────────────────────────────────────────────────
+nextcloud_php_memory_limit:       "512M"
+nextcloud_php_upload_limit:       "16G"
+
+# ── SSO / OIDC (Keycloak) ─────────────────────────────────────────────────────
+# Default off so re-running the role never flips auth on a running instance.
+# Toggle via `make enable-sso STACK=nextcloud` once Keycloak is up. Uses
+# the bundled `user_oidc` app (no third-party dependency).
+nextcloud_oidc_enabled: false
+nextcloud_oidc_provider_id:  "keycloak"
+nextcloud_oidc_provider_name: "Homelab SSO"
+nextcloud_oidc_discovery_url: "https://sso.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}/realms/homelab/.well-known/openid-configuration"
+nextcloud_oidc_client_id:     "nextcloud"
+nextcloud_oidc_client_secret: "{{ keycloak_client_secret_nextcloud | default('') }}"
+# Map the Keycloak `preferred_username` claim to the Nextcloud UID so usernames
+# are stable across re-provisioning. Changing this after users exist creates
+# NEW local Nextcloud accounts — migrate carefully (see sso-rollout.md).
+nextcloud_oidc_uid_claim: "preferred_username"
+
+# 0 = use the `preferred_username` claim verbatim as the Nextcloud UID
+#     (e.g. "jsmith"). Readable, and avoids a `user_oidc` cron edge case
+#     where the SHA256-hashed UID intermittently fails to resolve via the user
+#     manager during batch background-job runs (NoUserException spam).
+# 1 = SHA256-hash provider+sub for a globally unique UID. Only needed if you
+#     federate multiple OIDC providers that could collide on `preferred_username`.
+# Single-provider setups (just Keycloak) should keep this at 0.
+nextcloud_oidc_unique_uid: 0

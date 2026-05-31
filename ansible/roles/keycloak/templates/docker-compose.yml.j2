@@ -1,0 +1,70 @@
+# Managed by Ansible — do not edit manually.
+# Keycloak (Quarkus) + Postgres 16.
+# TLS is terminated on Caddy at the Provisioner; this stack is HTTP-only on
+# the internal VLAN. KC_HOSTNAME + KC_PROXY_HEADERS are load-bearing — wrong
+# values give "Invalid parameter: redirect_uri" on every OIDC login attempt.
+
+services:
+  db:
+    image: {{ postgres_image }}
+    container_name: keycloak-db
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      POSTGRES_DB: {{ keycloak_db_name }}
+      POSTGRES_USER: {{ keycloak_db_user }}
+    volumes:
+      - {{ keycloak_db_dir }}:/var/lib/postgresql/data
+    networks:
+      - keycloak
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U {{ keycloak_db_user }} -d {{ keycloak_db_name }}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  keycloak:
+    image: {{ keycloak_image }}
+    container_name: keycloak
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    # `start --import-realm` runs production mode and imports any *.json in
+    # /opt/keycloak/data/import on first boot only. We intentionally do NOT
+    # pass `--optimized`: that flag requires a pre-built image (kc.sh build)
+    # baked with our KC_DB/KC_HEALTH_ENABLED settings. The stock Quay image
+    # isn't pre-built for those, so `--optimized` crashes the container on
+    # boot with no clear error. The tradeoff is ~5–10s of extra start time
+    # while Keycloak augments the image at runtime — acceptable for a
+    # long-running identity service that rarely restarts.
+    command: ["start", "--import-realm"]
+    env_file: .env
+    environment:
+      # ── DB ──
+      KC_DB: postgres
+      KC_DB_URL: "jdbc:postgresql://db:5432/{{ keycloak_db_name }}"
+      KC_DB_USERNAME: {{ keycloak_db_user }}
+      # ── HTTP (TLS terminates at Caddy) ──
+      KC_HOSTNAME: "{{ keycloak_external_url }}"
+      KC_HTTP_ENABLED: "true"
+      KC_HTTP_PORT: "{{ keycloak_http_port }}"
+      KC_PROXY_HEADERS: "{{ keycloak_proxy_headers }}"
+      # Keycloak 26 requires explicit strict hostname check; without this,
+      # the admin console rejects X-Forwarded-Host and you get a blank page.
+      KC_HOSTNAME_STRICT: "true"
+      # Health endpoints (on management port 9000 by default)
+      KC_HEALTH_ENABLED: "true"
+      KC_METRICS_ENABLED: "true"
+    volumes:
+      - {{ keycloak_import_dir }}:/opt/keycloak/data/import:ro
+      - {{ keycloak_data_dir }}:/opt/keycloak/data
+    ports:
+      - "{{ keycloak_http_port }}:{{ keycloak_http_port }}"
+    networks:
+      - keycloak
+
+networks:
+  keycloak:
+    name: {{ docker_network_name }}
+    driver: bridge

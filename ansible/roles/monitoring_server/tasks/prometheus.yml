@@ -1,0 +1,112 @@
+---
+# roles/monitoring_server/tasks/prometheus.yml — Deploy Prometheus + Alertmanager via Docker Compose
+
+- name: Create Prometheus directories
+  file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0755'
+  loop:
+    - "{{ monitoring_base_dir }}"
+    - "{{ monitoring_base_dir }}/config"
+    - "{{ monitoring_base_dir }}/config/prometheus"
+    - "{{ monitoring_base_dir }}/config/alertmanager"
+    - "{{ prometheus_data_dir }}"
+    - "{{ alertmanager_data_dir }}"
+  become: yes
+
+- name: Set ownership on Prometheus data directory (nobody:nogroup for container)
+  file:
+    path: "{{ prometheus_data_dir }}"
+    owner: "65534"
+    group: "65534"
+    mode: '0755'
+  become: yes
+
+- name: Set ownership on Alertmanager data directory (nobody:nogroup for container)
+  file:
+    path: "{{ alertmanager_data_dir }}"
+    owner: "65534"
+    group: "65534"
+    mode: '0755'
+  become: yes
+
+- name: Template Prometheus configuration
+  template:
+    src: prometheus.yml.j2
+    dest: "{{ monitoring_base_dir }}/config/prometheus/prometheus.yml"
+    mode: '0644'
+  become: yes
+  notify: Restart Prometheus
+
+- name: Template Prometheus alert rules
+  template:
+    src: alert-rules.yml.j2
+    dest: "{{ monitoring_base_dir }}/config/prometheus/alert-rules.yml"
+    mode: '0644'
+  become: yes
+  notify: Restart Prometheus
+
+- name: Template Alertmanager configuration
+  template:
+    src: alertmanager.yml.j2
+    dest: "{{ monitoring_base_dir }}/config/alertmanager/alertmanager.yml"
+    mode: '0644'
+  become: yes
+  notify: Restart Alertmanager
+
+- name: Template monitoring Docker Compose file
+  template:
+    src: docker-compose-monitoring.yml.j2
+    dest: "{{ monitoring_base_dir }}/docker-compose.yml"
+    mode: '0644'
+  become: yes
+  # Tagged broadly so any feature-scoped run (--tags oidc / loki / crowdsec)
+  # re-renders the compose file before its own service is brought up. Without
+  # `loki` and `crowdsec` here, `make ansible STACK=monitoring TAGS=crowdsec`
+  # tries `docker compose up crowdsec` against an old compose file that
+  # doesn't define the service.
+  tags: [oidc, config, loki, crowdsec]
+
+- name: Start Prometheus + Alertmanager containers
+  # Scope to these two services only — grafana and blackbox-exporter need
+  # their own config dirs templated first (handled in grafana.yml /
+  # blackbox.yml). Bringing up the whole stack here causes Docker to
+  # auto-create empty host paths for the missing configs.
+  shell: docker compose up -d --remove-orphans prometheus alertmanager
+  args:
+    chdir: "{{ monitoring_base_dir }}"
+  become: yes
+  register: monitoring_compose_result
+  retries: 3
+  delay: 10
+  until: monitoring_compose_result.rc == 0
+
+- name: Wait for Prometheus to be ready
+  uri:
+    url: "http://localhost:{{ prometheus_port }}/-/healthy"
+    method: GET
+    status_code: 200
+  register: prometheus_health
+  retries: 6
+  delay: 10
+  until: prometheus_health.status == 200
+
+- name: Template monitoring systemd service
+  template:
+    src: monitoring-server.service.j2
+    dest: /etc/systemd/system/monitoring-server.service
+    mode: '0644'
+  become: yes
+  vars:
+    service_name: monitoring-server
+    service_description: Prometheus and Alertmanager Monitoring Stack
+    compose_dir: "{{ monitoring_base_dir }}"
+  notify: Reload systemd
+
+- name: Enable monitoring systemd service
+  systemd:
+    name: monitoring-server
+    enabled: yes
+    daemon_reload: yes
+  become: yes

@@ -1,0 +1,118 @@
+# roles/gitlab/tasks/install.yml
+---
+# GitLab Omnibus reads /etc/gitlab/gitlab.rb on `gitlab-ctl reconfigure`.
+# external_url MUST be set correctly the first time reconfigure runs — it
+# is embedded in the Rails secrets, Git clone URLs advertised by the UI, and
+# the internal OAuth/OIDC flows. That is why we write gitlab.rb *before*
+# installing the package (the postinst triggers reconfigure automatically).
+
+- name: Install Omnibus runtime dependencies
+  apt:
+    name: "{{ gitlab_packages }}"
+    state: present
+    update_cache: yes
+  become: yes
+
+- name: Ensure /etc/apt/keyrings exists
+  file:
+    path: /usr/share/keyrings
+    state: directory
+    mode: '0755'
+  become: yes
+
+- name: Add GitLab package signing key
+  get_url:
+    url: "{{ gitlab_apt_repo_key }}"
+    dest: "{{ gitlab_apt_keyring }}"
+    mode: '0644'
+    force: no
+  become: yes
+
+- name: Add GitLab apt repository
+  apt_repository:
+    repo: "deb [signed-by={{ gitlab_apt_keyring }}] {{ gitlab_apt_repo_url }}/debian {{ ansible_distribution_release }} main"
+    filename: gitlab_gitlab-ce
+    state: present
+    update_cache: yes
+  become: yes
+
+- name: Ensure /etc/gitlab exists
+  file:
+    path: /etc/gitlab
+    state: directory
+    owner: root
+    group: root
+    mode: '0775'
+  become: yes
+
+# gitlab.rb is rendered BEFORE the package is installed so that the postinst
+# trigger's first `gitlab-ctl reconfigure` picks up our external_url.
+- name: Render /etc/gitlab/gitlab.rb (sets external_url)
+  template:
+    src: gitlab.rb.j2
+    dest: /etc/gitlab/gitlab.rb
+    owner: root
+    group: root
+    mode: '0600'
+  become: yes
+  notify: Reconfigure GitLab
+  tags: [oidc, config]
+
+- name: Install GitLab CE ({{ gitlab_version }})
+  apt:
+    name: "{{ gitlab_edition }}={{ gitlab_version }}"
+    state: present
+    update_cache: yes
+    # Hold the version so unattended-upgrades can't surprise us mid-release.
+    allow_downgrade: yes
+  become: yes
+  register: gitlab_pkg
+  # Reconfigure runs automatically in the postinst on first install.
+  # First install can take 5–10 minutes.
+  async: 1200
+  poll: 10
+
+- name: Hold gitlab-ce at pinned version
+  dpkg_selections:
+    name: "{{ gitlab_edition }}"
+    selection: hold
+  become: yes
+
+# Flush handlers so any gitlab.rb change is applied before we probe the port.
+- name: Apply any pending gitlab.rb changes
+  meta: flush_handlers
+
+- name: Wait for GitLab web UI to respond locally
+  wait_for:
+    host: 127.0.0.1
+    port: "{{ gitlab_internal_http_port }}"
+    timeout: 600
+    delay: 10
+  become: yes
+
+- name: Check whether the initial root password file still exists
+  stat:
+    path: /etc/gitlab/initial_root_password
+  register: gitlab_initial_pw
+  become: yes
+
+- name: Display GitLab access information
+  debug:
+    msg: |
+      GitLab is running.
+        Web UI : {{ gitlab_external_url }}  (via Caddy on the Provisioner)
+        Local  : http://{{ ansible_facts['default_ipv4']['address'] }}  (HTTP, internal)
+        Git SSH: ssh://git@{{ gitlab_external_url | urlsplit('hostname') }}:{{ gitlab_ssh_port }}/<namespace>/<repo>.git
+
+      First-login credentials:
+      {% if gitlab_initial_root_password %}
+        user    : root
+        password: (pre-seeded from GITLAB_ROOT_PASSWORD in secrets.env)
+      {% elif gitlab_initial_pw.stat.exists %}
+        user    : root
+        password: run `sudo cat /etc/gitlab/initial_root_password` on the server
+                  (file is auto-deleted 24 h after first reconfigure)
+      {% else %}
+        Initial password file is gone. Reset via:
+          sudo gitlab-rake "gitlab:password:reset[root]"
+      {% endif %}

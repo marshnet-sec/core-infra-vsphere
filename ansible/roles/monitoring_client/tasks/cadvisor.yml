@@ -1,0 +1,39 @@
+---
+# roles/monitoring_client/tasks/cadvisor.yml — Deploy cAdvisor for Docker container metrics
+# Only runs when monitoring_has_docker is true
+
+- name: Check if Docker is available
+  command: docker version
+  register: docker_check
+  changed_when: false
+  ignore_errors: true
+
+- name: Skip cAdvisor if Docker is not installed
+  debug:
+    msg: "Docker not found on this host — skipping cAdvisor deployment"
+  when: docker_check.rc != 0
+
+- name: Run cAdvisor container
+  shell: |
+    # Remove existing container if present (idempotent)
+    docker rm -f cadvisor 2>/dev/null || true
+    docker run -d \
+      --name cadvisor \
+      --restart unless-stopped \
+      --volume /:/rootfs:ro \
+      --volume /var/run:/var/run:rw \
+      --volume /run/containerd:/run/containerd:ro \
+      --volume /sys:/sys:ro \
+      --volume /var/lib/docker/:/var/lib/docker:ro \
+      --volume /dev/disk/:/dev/disk:ro \
+      --publish {{ cadvisor_port }}:8080 \
+      --privileged \
+      --device /dev/kmsg \
+      --log-driver json-file \
+      --log-opt max-size=10m \
+      --log-opt max-file=3 \
+      gcr.io/cadvisor/cadvisor:v{{ cadvisor_version }}
+  become: yes
+  when: docker_check.rc == 0
+  register: cadvisor_result
+  changed_when: "'already' not in cadvisor_result.stderr | default('')"

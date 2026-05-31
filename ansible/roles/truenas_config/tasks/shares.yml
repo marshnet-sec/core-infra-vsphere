@@ -1,0 +1,72 @@
+---
+# roles/truenas_config/tasks/shares.yml
+#
+# Read-only validation of expected SMB / NFS shares. This does NOT create
+# missing shares — share creation touches permissions and ACLs and must be
+# reviewed by a human. We only WARN on drift.
+
+- name: Query SMB shares
+  uri:
+    url: "{{ truenas_api_url }}/sharing/smb"
+    method: GET
+    headers:
+      Authorization: "Bearer {{ truenas_api_key }}"
+    validate_certs: "{{ truenas_api_validate_certs }}"
+    status_code: 200
+  register: truenas_smb_shares
+
+- name: Find missing SMB shares
+  set_fact:
+    truenas_missing_smb: >-
+      {{
+        truenas_expected_smb_shares
+        | rejectattr('name', 'in', truenas_smb_shares.json | map(attribute='name') | list)
+        | list
+      }}
+
+- name: Warn if SMB shares are missing
+  debug:
+    msg: >-
+      WARNING: expected SMB shares not found: {{ truenas_missing_smb | map(attribute='name') | list }}.
+      Create them manually via the UI — share creation is not automated.
+  when: truenas_missing_smb | length > 0
+
+- name: Query NFS exports
+  uri:
+    url: "{{ truenas_api_url }}/sharing/nfs"
+    method: GET
+    headers:
+      Authorization: "Bearer {{ truenas_api_key }}"
+    validate_certs: "{{ truenas_api_validate_certs }}"
+    status_code: 200
+  register: truenas_nfs_exports
+
+- name: Find missing NFS exports
+  set_fact:
+    truenas_present_nfs_paths: >-
+      {{
+        truenas_nfs_exports.json
+        | map(attribute='path')
+        | list
+      }}
+    truenas_missing_nfs: >-
+      {{
+        truenas_expected_nfs_exports
+        | rejectattr('path', 'in', truenas_nfs_exports.json | map(attribute='path') | list)
+        | list
+      }}
+
+- name: Warn if NFS exports are missing
+  debug:
+    msg: >-
+      WARNING: expected NFS exports not found: {{ truenas_missing_nfs | map(attribute='path') | list }}.
+      Create them manually — export creation is not automated.
+  when: truenas_missing_nfs | length > 0
+
+- name: Summarise share state
+  debug:
+    msg:
+      - "SMB shares present: {{ truenas_smb_shares.json | length }}"
+      - "NFS exports present: {{ truenas_nfs_exports.json | length }}"
+      - "SMB missing vs expected: {{ truenas_missing_smb | length }}"
+      - "NFS missing vs expected: {{ truenas_missing_nfs | length }}"

@@ -1,0 +1,25 @@
+---
+# roles/monitoring_client/handlers/main.yml
+
+- name: Reload systemd
+  systemd:
+    daemon_reload: yes
+  become: yes
+
+- name: Restart Node Exporter
+  systemd:
+    name: node-exporter
+    state: restarted
+  become: yes
+
+- name: Restart Promtail
+  systemd:
+    name: promtail
+    state: restarted
+  become: yes
+
+- name: Restart Wazuh Agent
+  systemd:
+    name: wazuh-agent
+    state: restarted
+  become: yes

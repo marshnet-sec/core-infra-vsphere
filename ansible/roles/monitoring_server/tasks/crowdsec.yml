@@ -1,0 +1,98 @@
+---
+# roles/monitoring_server/tasks/crowdsec.yml — Deploy CrowdSec LAPI
+#
+# Central Local API for the homelab. Per-VM crowdsec agents stream alerts
+# here; Caddy's bouncer plugin pulls active decisions from here. Runs as
+# a docker-compose service on the Monitoring-Server next to Wazuh.
+
+- name: Create CrowdSec data + config directories
+  file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0755'
+  loop:
+    - "{{ crowdsec_data_dir }}"
+    - "{{ crowdsec_config_dir }}"
+  become: yes
+
+- name: Bring up CrowdSec LAPI container
+  # Scoped to crowdsec only — see prometheus.yml for rationale.
+  shell: docker compose up -d --remove-orphans crowdsec
+  args:
+    chdir: "{{ monitoring_base_dir }}"
+  become: yes
+  changed_when: false
+
+- name: Wait for CrowdSec LAPI to be ready
+  uri:
+    url: "http://localhost:{{ crowdsec_lapi_port }}/health"
+    method: GET
+    status_code: 200
+  register: crowdsec_health
+  retries: 30
+  delay: 5
+  until: crowdsec_health.status == 200
+
+# ── Agent enrolment bootstrap ────────────────────────────────────────────────
+# The first deploy registers a "machine" credential each remote agent uses
+# to authenticate against the LAPI. Idempotent: cscli refuses to re-add an
+# existing machine, which we mask via failed_when.
+- name: Generate per-stack machine credentials on the LAPI
+  shell: |
+    docker exec crowdsec cscli machines add "{{ item }}" \
+      --auto --file /etc/crowdsec/machines/{{ item }}.yaml 2>&1 || true
+  loop:
+    - provisioner
+    - dev
+    - backup
+    - monitoring
+    - gitlab
+    - keycloak
+    - nextcloud
+    - vault
+    - vaultwarden
+    - unifi
+  args:
+    creates: "{{ crowdsec_config_dir }}/machines/{{ item }}.yaml"
+  become: yes
+  changed_when: false
+  tags: [crowdsec, bootstrap]
+
+- name: Generate Caddy bouncer API key
+  # cscli bouncers add prints the key once and stores its hash. We only run
+  # the registration if the bouncer entry is missing — re-running wipes the
+  # plaintext we just captured.
+  shell: |
+    if ! docker exec crowdsec cscli bouncers list -o json | grep -q '"name": "caddy"'; then
+      docker exec crowdsec cscli bouncers add caddy -o raw \
+        > {{ crowdsec_config_dir }}/caddy-bouncer.key
+      chmod 600 {{ crowdsec_config_dir }}/caddy-bouncer.key
+    fi
+  args:
+    creates: "{{ crowdsec_config_dir }}/caddy-bouncer.key"
+  become: yes
+  tags: [crowdsec, bootstrap]
+
+# Subscribe to the community blocklist + per-service brute-force scenarios
+# we care about. `cscli` is idempotent — re-running is a no-op once these
+# collections are installed.
+- name: Install CrowdSec collections (community + service scenarios)
+  shell: |
+    docker exec crowdsec cscli collections install \
+      crowdsecurity/linux \
+      crowdsecurity/sshd \
+      crowdsecurity/caddy \
+      crowdsecurity/base-http-scenarios \
+      crowdsecurity/http-cve \
+      crowdsecurity/iptables 2>&1 || true
+  become: yes
+  changed_when: false
+  tags: [crowdsec, bootstrap]
+
+- name: Reload CrowdSec after collection install
+  shell: docker exec crowdsec cscli hub upgrade && docker compose restart crowdsec
+  args:
+    chdir: "{{ monitoring_base_dir }}"
+  become: yes
+  changed_when: false
+  tags: [crowdsec, bootstrap]

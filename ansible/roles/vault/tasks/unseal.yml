@@ -1,0 +1,42 @@
+# roles/vault/tasks/unseal.yml
+# Auto-unseal helper. Drops a oneshot systemd unit + a small shell script
+# that POSTs the unseal keys to /v1/sys/unseal until the threshold is met.
+#
+# The keys file (/etc/vault.d/unseal.keys, root:vault, 0640) is NOT
+# created by Ansible — the operator places it after `vault operator init`
+# (see docs/runbooks/vault-server.md "First-boot init"). The unit is
+# Wants/After the docker.service so a VM reboot brings Vault back up
+# unattended without operator intervention.
+#
+# Threat model trade-off: storing the unseal keys on the same VM as Vault
+# defeats some of the "sealed at rest" property. For a homelab this is the
+# right balance: HA cloud auto-unseal (transit / KMS) is overkill, and the
+# alternative (manual unseal after every reboot) is a foot-gun. Operators
+# who want strict sealed-at-rest can simply `rm /etc/vault.d/unseal.keys`
+# after first boot and live with manual unseal.
+---
+- name: Render vault-unseal helper script
+  template:
+    src: vault-unseal.sh.j2
+    dest: /usr/local/sbin/vault-unseal
+    mode: '0750'
+    owner: root
+    group: vault
+  become: yes
+
+- name: Render vault-unseal systemd unit
+  template:
+    src: vault-unseal.service.j2
+    dest: /etc/systemd/system/vault-unseal.service
+    mode: '0644'
+  become: yes
+  notify:
+    - Reload systemd
+    - Restart vault-unseal helper
+
+- name: Enable vault-unseal service (run on boot if keys are present)
+  systemd:
+    name: vault-unseal.service
+    enabled: yes
+    daemon_reload: yes
+  become: yes

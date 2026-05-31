@@ -1,0 +1,150 @@
+# roles/vault/tasks/gitlab_jwt.yml
+# Tagged 'gitlab_jwt'. Federates GitLab CI's per-job ID tokens (CI_JOB_JWT
+# / id_tokens block) to a Vault role bound by repo path + branch ref.
+# Pipelines authenticate via:
+#
+#   variables:
+#     VAULT_ADDR: https://vault.int.example.com
+#   id_tokens:
+#     VAULT_JWT:
+#       aud: https://vault.int.example.com
+#   script:
+#     - export VAULT_TOKEN=$(vault write -field=token auth/jwt/login \
+#         role=infra-readonly jwt=$VAULT_JWT)
+#     - vault kv get -format=json secret/infra/vsphere | jq …
+#
+# Result: NO long-lived token in GitLab CI variables. Tokens are minted
+# per-job, scoped to the calling project + ref, and TTL-bounded.
+#
+# Prereqs:
+#   - Vault initialised + unsealed
+#   - GitLab reachable at vault_gitlab_jwt_issuer (its own JWKS endpoint)
+#   - Operator has decided which project paths are allowed (default:
+#     `core-prod-tf/core-infra-vsphere` only).
+#
+# Idempotent: re-running re-applies the role config but does not rotate
+# secrets or invalidate existing tokens.
+---
+- name: Read Vault seal status (gitlab_jwt path)
+  uri:
+    url: "http://127.0.0.1:{{ vault_http_port }}/v1/sys/seal-status"
+    return_content: yes
+    status_code: 200
+  register: vault_seal_status_jwt
+  become: yes
+
+- name: Skip JWT setup when Vault is sealed/uninitialised
+  meta: end_play
+  when: not vault_seal_status_jwt.json.initialized or vault_seal_status_jwt.json.sealed
+
+- name: Read root token from /etc/vault.d/init.json
+  slurp:
+    src: "{{ vault_etc_dir }}/init.json"
+  register: vault_init_blob_jwt
+  become: yes
+  no_log: true
+
+- name: Set Vault env for JWT config
+  set_fact:
+    _vault_env_jwt:
+      VAULT_ADDR: "http://127.0.0.1:{{ vault_http_port }}"
+      VAULT_TOKEN: "{{ (vault_init_blob_jwt.content | b64decode | from_json).root_token }}"
+      VAULT_FORMAT: json
+  no_log: true
+
+- name: List enabled auth methods
+  command: vault auth list -format=json
+  environment: "{{ _vault_env_jwt }}"
+  register: vault_auths_jwt
+  changed_when: false
+  no_log: true
+
+- name: Enable jwt auth at /jwt
+  command: vault auth enable -path=jwt jwt
+  environment: "{{ _vault_env_jwt }}"
+  when: '"jwt/" not in (vault_auths_jwt.stdout | from_json)'
+  no_log: true
+
+# Configure the JWT method to trust GitLab's JWKS endpoint. GitLab signs
+# id_tokens with a key it publishes at <gitlab>/oauth/discovery/keys —
+# Vault fetches this on every login and verifies signatures locally. No
+# shared secret to rotate.
+- name: Configure JWT auth (GitLab JWKS)
+  command: >
+    vault write auth/jwt/config
+      jwks_url={{ vault_gitlab_jwt_issuer }}/oauth/discovery/keys
+      bound_issuer={{ vault_gitlab_jwt_issuer }}
+  environment: "{{ _vault_env_jwt }}"
+  no_log: true
+  changed_when: true
+
+# Define one role per CI use-case. We start with infra-readonly (read
+# secrets only — what `terraform plan` and `make ansible` need).
+#
+# bound_claims pin the role to:
+#   - project_path: only this repo's pipelines can use this role
+#   - ref_protected: only protected branches/tags get this role (i.e.
+#     main + protected tags). MR pipelines on feature branches won't
+#     match → can still log in via a separate `mr` role if needed.
+#
+# `audiences` MUST match the `aud:` field set in .gitlab-ci.yml's
+# id_tokens block — defaults to vault_external_url so pipelines can use
+# `aud: https://vault.int.example.com`.
+# NOTE — uri: not vault CLI. `bound_claims` is a map field; the Vault
+# CLI parses non-`@file`/non-stdin argv values as strings, so passing
+# JSON via argv yields the 400 "expected a map, got 'string'" error.
+# Posting the full request body as real JSON via the API avoids this
+# entirely and is the documented machine-readable path.
+- name: Create infra-readonly JWT role (protected branches only)
+  uri:
+    url: "http://127.0.0.1:{{ vault_http_port }}/v1/auth/jwt/role/infra-readonly"
+    method: POST
+    headers:
+      X-Vault-Token: "{{ _vault_env_jwt.VAULT_TOKEN }}"
+    body_format: json
+    body:
+      role_type: jwt
+      user_claim: project_id
+      bound_audiences:
+        - "{{ vault_external_url }}"
+      bound_claims_type: glob
+      bound_claims:
+        project_path: "{{ vault_gitlab_jwt_project_paths }}"
+        ref_protected: "true"
+      token_policies:
+        - infra-readonly
+      token_ttl: "20m"
+      token_max_ttl: "1h"
+      token_explicit_max_ttl: "1h"
+    status_code: [200, 204]
+  changed_when: true
+
+# A second role (infra-admin) for the `apply` stage. The pipeline gates
+# this stage behind a manual button on `main` only, so the role is
+# deliberately narrow: only ref_type=branch + ref=main + project_path
+# matched. token_max_ttl=30m so a leaked token has a hard floor.
+- name: Create infra-admin JWT role (main branch only, manual apply)
+  uri:
+    url: "http://127.0.0.1:{{ vault_http_port }}/v1/auth/jwt/role/infra-admin"
+    method: POST
+    headers:
+      X-Vault-Token: "{{ _vault_env_jwt.VAULT_TOKEN }}"
+    body_format: json
+    body:
+      role_type: jwt
+      user_claim: project_id
+      bound_audiences:
+        - "{{ vault_external_url }}"
+      bound_claims_type: glob
+      bound_claims:
+        project_path: "{{ vault_gitlab_jwt_project_paths }}"
+        ref: "main"
+        ref_type: "branch"
+        ref_protected: "true"
+      token_policies:
+        - infra-admin
+      token_ttl: "15m"
+      token_max_ttl: "30m"
+      token_explicit_max_ttl: "30m"
+    status_code: [200, 204]
+  changed_when: true

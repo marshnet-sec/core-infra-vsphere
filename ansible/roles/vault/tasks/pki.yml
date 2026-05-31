@@ -1,0 +1,246 @@
+# roles/vault/tasks/pki.yml
+# Tagged 'pki'. Stands up a two-tier PKI inside Vault:
+#   - pki/      root CA  (long-lived, kept offline-style — never issues
+#                 leaves directly; only signs the intermediate)
+#   - pki_int/  intermediate CA (issues all leaf certs; ACME endpoint
+#                 enabled here so future Caddy / k8s / service mesh can
+#                 pull certs without an Ansible round-trip)
+#
+# The root cert is exposed at https://vault.int.example.com/v1/pki/ca/pem
+# so the `common` role can fetch + install it into every VM's system trust
+# store. After bootstrap, anything signed by pki_int is trusted by every
+# managed VM out of the box.
+#
+# Skipped automatically on a sealed/uninitialised Vault (same pattern as
+# bootstrap.yml / oidc.yml / gitlab_jwt.yml). Idempotent — every step
+# reads current state before mutating, so re-running is a no-op.
+#
+# NB: this does NOT replace Caddy's Let's Encrypt wildcard for browser-
+# facing routes. End-user devices (phones, personal laptops) shouldn't
+# need to install a private root just to load grafana.int.example.com.
+# Vault PKI is for service-to-service traffic and any future internal-
+# only hostnames where ACME-from-Vault is more convenient than DNS-01.
+---
+- name: Read Vault seal status (pki path)
+  uri:
+    url: "http://127.0.0.1:{{ vault_http_port }}/v1/sys/seal-status"
+    return_content: yes
+    status_code: 200
+  register: vault_seal_status_pki
+  become: yes
+
+- name: Skip PKI setup when Vault is sealed/uninitialised
+  meta: end_play
+  when: not vault_seal_status_pki.json.initialized or vault_seal_status_pki.json.sealed
+
+- name: Read root token from /etc/vault.d/init.json
+  slurp:
+    src: "{{ vault_etc_dir }}/init.json"
+  register: vault_init_blob_pki
+  become: yes
+  no_log: true
+
+- name: Set Vault env for PKI config
+  set_fact:
+    _vault_env_pki:
+      VAULT_ADDR: "http://127.0.0.1:{{ vault_http_port }}"
+      VAULT_TOKEN: "{{ (vault_init_blob_pki.content | b64decode | from_json).root_token }}"
+      VAULT_FORMAT: json
+  no_log: true
+
+# ── Mounts ────────────────────────────────────────────────────────────────────
+- name: List enabled secrets engines (pki path)
+  command: vault secrets list -format=json
+  environment: "{{ _vault_env_pki }}"
+  register: vault_mounts_pki
+  changed_when: false
+  no_log: true
+
+- name: Enable pki at pki/ (root CA)
+  command: >
+    vault secrets enable -path=pki -max-lease-ttl={{ vault_pki_root_ttl }} pki
+  environment: "{{ _vault_env_pki }}"
+  when: '"pki/" not in (vault_mounts_pki.stdout | from_json)'
+
+- name: Enable pki at pki_int/ (intermediate CA)
+  command: >
+    vault secrets enable -path=pki_int -max-lease-ttl={{ vault_pki_int_ttl }} pki
+  environment: "{{ _vault_env_pki }}"
+  when: '"pki_int/" not in (vault_mounts_pki.stdout | from_json)'
+
+# ── Root CA ───────────────────────────────────────────────────────────────────
+# Re-checking against /v1/pki/cert/ca rather than `vault read` because the CLI
+# returns rc=2 on "no certificate" which is fiddly with failed_when. The HTTP
+# API returns 204 No Content when the mount has no CA — much easier to branch on.
+- name: Check whether root CA is already generated
+  uri:
+    url: "http://127.0.0.1:{{ vault_http_port }}/v1/pki/ca/pem"
+    headers:
+      X-Vault-Token: "{{ _vault_env_pki.VAULT_TOKEN }}"
+    return_content: no
+    status_code: [200, 204]
+  register: pki_root_check
+  no_log: true
+
+- name: Generate root CA
+  command: >
+    vault write -format=json pki/root/generate/internal
+      common_name="{{ vault_pki_root_common_name }}"
+      issuer_name="root-2026"
+      ttl={{ vault_pki_root_ttl }}
+      key_type=rsa
+      key_bits=4096
+  environment: "{{ _vault_env_pki }}"
+  when: pki_root_check.status == 204
+  no_log: true
+
+- name: Configure root issuer URLs
+  command: >
+    vault write pki/config/urls
+      issuing_certificates=https://{{ vault_hostname }}/v1/pki/ca
+      crl_distribution_points=https://{{ vault_hostname }}/v1/pki/crl
+  environment: "{{ _vault_env_pki }}"
+  changed_when: true
+
+# ── Intermediate CA ───────────────────────────────────────────────────────────
+- name: Check whether intermediate CA is signed
+  uri:
+    url: "http://127.0.0.1:{{ vault_http_port }}/v1/pki_int/ca/pem"
+    headers:
+      X-Vault-Token: "{{ _vault_env_pki.VAULT_TOKEN }}"
+    return_content: no
+    status_code: [200, 204]
+  register: pki_int_check
+  no_log: true
+
+# CSR is generated on the intermediate, signed by the root, and the signed
+# bundle imported back into pki_int/. All three steps must run together —
+# wrapping in a block so a partially-signed mount can be retried by re-
+# running the role (the `when` predicate gates the whole block).
+- name: Sign intermediate CA against root
+  when: pki_int_check.status == 204
+  block:
+    - name: Generate intermediate CSR
+      command: >
+        vault write -format=json pki_int/intermediate/generate/internal
+          common_name="{{ vault_pki_int_common_name }}"
+          issuer_name="int-2026"
+          key_type=rsa
+          key_bits=4096
+      environment: "{{ _vault_env_pki }}"
+      register: pki_int_csr_raw
+      no_log: true
+
+    - name: Sign intermediate CSR with root
+      command: >
+        vault write -format=json pki/root/sign-intermediate
+          csr=-
+          format=pem_bundle
+          ttl={{ vault_pki_int_ttl }}
+      environment: "{{ _vault_env_pki }}"
+      args:
+        stdin: "{{ (pki_int_csr_raw.stdout | from_json).data.csr }}"
+      register: pki_int_signed_raw
+      no_log: true
+
+    - name: Import signed intermediate back into pki_int
+      command: >
+        vault write pki_int/intermediate/set-signed
+          certificate=-
+      environment: "{{ _vault_env_pki }}"
+      args:
+        stdin: "{{ (pki_int_signed_raw.stdout | from_json).data.certificate }}"
+      no_log: true
+
+- name: Configure intermediate issuer URLs
+  command: >
+    vault write pki_int/config/urls
+      issuing_certificates=https://{{ vault_hostname }}/v1/pki_int/ca
+      crl_distribution_points=https://{{ vault_hostname }}/v1/pki_int/crl
+  environment: "{{ _vault_env_pki }}"
+  changed_when: true
+
+# ── Issuance roles ────────────────────────────────────────────────────────────
+# A single internal role covering every domain in vault_pki_allowed_domains
+# (default: int.example.com + svc.example.com). Leaves are short-lived
+# (vault_pki_default_leaf_ttl) so revocation rarely matters in practice —
+# a compromised cert ages out quickly. Operators rotate by re-issuing.
+- name: Create internal issuance role
+  command: >
+    vault write pki_int/roles/{{ vault_pki_role_name }}
+      allowed_domains={{ vault_pki_allowed_domains | join(',') }}
+      allow_subdomains=true
+      allow_bare_domains=true
+      max_ttl={{ vault_pki_max_leaf_ttl }}
+      ttl={{ vault_pki_default_leaf_ttl }}
+      key_type=rsa
+      key_bits=2048
+      no_store=false
+      require_cn=true
+  environment: "{{ _vault_env_pki }}"
+  changed_when: true
+
+# ── Issuance policy ───────────────────────────────────────────────────────────
+- name: Render PKI issuer policy
+  copy:
+    dest: "{{ vault_config_dir }}/policy-pki-issuer.hcl"
+    content: |
+      # Mint short-lived leaves under pki_int/{{ vault_pki_role_name }}.
+      # Bind to an AppRole (or JWT role) for service automation; never
+      # hand a long-lived token to a service that holds this policy.
+      path "pki_int/issue/{{ vault_pki_role_name }}" {
+        capabilities = ["create", "update"]
+      }
+      path "pki_int/sign/{{ vault_pki_role_name }}" {
+        capabilities = ["create", "update"]
+      }
+      # Read-only access to the chain — needed by ACME clients to bootstrap.
+      path "pki_int/cert/ca"     { capabilities = ["read"] }
+      path "pki_int/cert/ca_chain" { capabilities = ["read"] }
+      path "pki/cert/ca"          { capabilities = ["read"] }
+    mode: '0640'
+    owner: root
+    group: '1000'
+  become: yes
+
+- name: Apply pki-issuer policy
+  command: vault policy write pki-issuer {{ vault_config_dir }}/policy-pki-issuer.hcl
+  environment: "{{ _vault_env_pki }}"
+  changed_when: true
+  no_log: true
+
+# ── ACME directory (optional, on by default) ─────────────────────────────────
+# Vault 1.14+ ships an RFC 8555 ACME server scoped to a PKI mount. Enabling
+# it costs nothing if no client is configured — but means a future Caddy
+# (or any cert-manager / acme.sh) can pull a cert with one config line:
+#   acme_ca https://vault.int.example.com/v1/pki_int/acme/directory
+# without us having to re-architect issuance.
+- name: Configure cluster URLs (required for ACME directory)
+  command: >
+    vault write pki_int/config/cluster
+      path=https://{{ vault_hostname }}/v1/pki_int
+      aia_path=https://{{ vault_hostname }}/v1/pki_int
+  environment: "{{ _vault_env_pki }}"
+  changed_when: true
+  when: vault_pki_acme_enabled | bool
+
+- name: Enable ACME on pki_int
+  command: >
+    vault write pki_int/config/acme
+      enabled=true
+      allowed_issuers="*"
+      allowed_roles="{{ vault_pki_role_name }}"
+      default_directory_policy="role:{{ vault_pki_role_name }}"
+  environment: "{{ _vault_env_pki }}"
+  changed_when: true
+  when: vault_pki_acme_enabled | bool
+
+# ── Surface the root cert path for the operator ──────────────────────────────
+- name: Report PKI status
+  debug:
+    msg:
+      - "Root CA:          https://{{ vault_hostname }}/v1/pki/ca/pem"
+      - "Intermediate CA:  https://{{ vault_hostname }}/v1/pki_int/ca/pem"
+      - "Issuance role:    pki_int/issue/{{ vault_pki_role_name }}"
+      - "ACME directory:   {{ 'https://' + vault_hostname + '/v1/pki_int/acme/directory' if vault_pki_acme_enabled else 'disabled' }}"
+      - "Next: re-run `make ansible STACK=all TAGS=internal_ca` to push the root into every VM's trust store."

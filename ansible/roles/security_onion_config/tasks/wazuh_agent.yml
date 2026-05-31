@@ -1,0 +1,73 @@
+---
+# roles/security_onion_config/tasks/wazuh_agent.yml
+# Wazuh agent install on Oracle Linux 9 (RPM). Mirrors the Debian flow in
+# monitoring_client/tasks/wazuh_agent.yml but uses dnf + the rpm repo.
+
+- name: Check if Wazuh agent is already installed
+  stat:
+    path: /var/ossec/bin/wazuh-control
+  register: wazuh_agent_installed
+
+- name: Query current Wazuh agent version
+  shell: /var/ossec/bin/wazuh-control info 2>/dev/null | grep 'WAZUH_VERSION' | cut -d'"' -f2
+  register: wazuh_current_version
+  changed_when: false
+  failed_when: false
+  when: wazuh_agent_installed.stat.exists
+
+- name: Add Wazuh GPG key (RPM)
+  rpm_key:
+    key: https://packages.wazuh.com/key/GPG-KEY-WAZUH
+    state: present
+  when: >
+    not wazuh_agent_installed.stat.exists or
+    (wazuh_current_version.stdout | default('') != 'v' + wazuh_version)
+
+- name: Add Wazuh yum repository
+  yum_repository:
+    name: wazuh
+    description: Wazuh repository
+    baseurl: https://packages.wazuh.com/4.x/yum/
+    gpgkey: https://packages.wazuh.com/key/GPG-KEY-WAZUH
+    gpgcheck: yes
+    enabled: yes
+  when: >
+    not wazuh_agent_installed.stat.exists or
+    (wazuh_current_version.stdout | default('') != 'v' + wazuh_version)
+
+- name: Install Wazuh agent RPM
+  dnf:
+    name: "wazuh-agent-{{ wazuh_version }}"
+    state: present
+  environment:
+    WAZUH_MANAGER: "{{ monitoring_server_ip }}"
+    WAZUH_AGENT_NAME: "{{ inventory_hostname }}"
+    WAZUH_AGENT_GROUP: "{{ monitoring_wazuh_groups }}"
+  when: >
+    not wazuh_agent_installed.stat.exists or
+    (wazuh_current_version.stdout | default('') != 'v' + wazuh_version)
+  notify: Restart Wazuh Agent
+
+- name: Render Wazuh agent ossec.conf
+  template:
+    src: wazuh-agent-ossec.conf.j2
+    dest: /var/ossec/etc/ossec.conf
+    owner: root
+    group: wazuh
+    mode: '0640'
+  notify: Restart Wazuh Agent
+
+- name: Enable and start Wazuh agent
+  systemd:
+    name: wazuh-agent
+    state: started
+    enabled: yes
+    daemon_reload: yes
+
+# Note: NO firewalld rule is added for outbound to the Wazuh Manager.
+#
+# (a) SO 2.4 doesn't run firewalld — see the comment in node_exporter.yml.
+# (b) The iptables OUTPUT chain on SO is default-ACCEPT, so outbound to
+#     {{ monitoring_server_ip }}:{{ wazuh_agent_port }} is already allowed.
+# Re-add an explicit rule only if SO ever tightens OUTPUT in a future
+# release.

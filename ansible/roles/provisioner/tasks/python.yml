@@ -1,0 +1,14 @@
+# roles/provisioner/tasks/python.yml
+---
+- name: Install Python packages
+  apt:
+    name: "{{ python_packages }}"
+    state: present
+    update_cache: yes
+  become: yes
+
+- name: Install provisioner-specific system packages
+  apt:
+    name: "{{ provisioner_packages }}"
+    state: present
+  become: yes

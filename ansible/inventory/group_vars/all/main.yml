@@ -1,0 +1,116 @@
+---
+# group_vars/all/main.yml
+# Global variables applied to all hosts.
+# Tool versions are sourced from versions.env via the Makefile (exported as env vars).
+# The lookup('env', ...) calls pick up those exported values automatically.
+
+# ── Tool versions (single source of truth: versions.env) ──────────────────────
+terraform_version:     "{{ lookup('env', 'TERRAFORM_VERSION')  | default('1.9.8',  true) }}"
+ansible_install_version: "{{ lookup('env', 'ANSIBLE_VERSION') | default('2.20.2', true) }}"
+packer_version:        "{{ lookup('env', 'PACKER_VERSION')     | default('1.11.2', true) }}"
+govc_version:          "{{ lookup('env', 'GOVC_VERSION')       | default('0.52.0', true) }}"
+go_version:            "{{ lookup('env', 'GO_VERSION')         | default('1.22.5', true) }}"
+node_version:          "{{ lookup('env', 'NODE_VERSION')       | default('20',     true) }}"
+nvm_version:           "{{ lookup('env', 'NVM_VERSION')        | default('0.40.1', true) }}"
+restic_version:        "{{ lookup('env', 'RESTIC_VERSION')      | default('0.17.3', true) }}"
+rclone_version:        "{{ lookup('env', 'RCLONE_VERSION')      | default('1.68.2', true) }}"
+
+# ── Monitoring & SIEM versions (single source of truth: versions.env) ────────
+wazuh_version:              "{{ lookup('env', 'WAZUH_VERSION')              | default('4.9.2', true) }}"
+node_exporter_version:      "{{ lookup('env', 'NODE_EXPORTER_VERSION')      | default('1.8.2', true) }}"
+prometheus_version:         "{{ lookup('env', 'PROMETHEUS_VERSION')         | default('2.54.1', true) }}"
+grafana_version:            "{{ lookup('env', 'GRAFANA_VERSION')            | default('11.4.0', true) }}"
+alertmanager_version:       "{{ lookup('env', 'ALERTMANAGER_VERSION')       | default('0.27.0', true) }}"
+cadvisor_version:           "{{ lookup('env', 'CADVISOR_VERSION')           | default('0.49.1', true) }}"
+blackbox_exporter_version:  "{{ lookup('env', 'BLACKBOX_EXPORTER_VERSION')  | default('0.25.0', true) }}"
+loki_version:               "{{ lookup('env', 'LOKI_VERSION')               | default('3.3.2',  true) }}"
+promtail_version:           "{{ lookup('env', 'PROMTAIL_VERSION')           | default('3.3.2',  true) }}"
+crowdsec_version:           "{{ lookup('env', 'CROWDSEC_VERSION')           | default('1.6.4',  true) }}"
+crowdsec_caddy_bouncer_version: "{{ lookup('env', 'CROWDSEC_CADDY_BOUNCER_VERSION') | default('v0.12.1', true) }}"
+
+# ── Infrastructure IPs (single source of truth: infra.env) ───────────────────
+truenas_ip:       "{{ lookup('env', 'TRUENAS_IP')       | default('10.0.0.11', true) }}"
+backup_server_ip: "{{ lookup('env', 'BACKUP_SERVER_IP') | default('10.0.0.30', true) }}"
+monitoring_server_ip: "{{ lookup('env', 'MONITORING_SERVER_IP') | default('10.0.0.35', true) }}"
+unifi_server_ip:      "{{ lookup('env', 'UNIFI_SERVER_IP')      | default('10.0.0.20', true) }}"
+gitlab_server_ip:     "{{ lookup('env', 'GITLAB_SERVER_IP')     | default('10.0.0.40', true) }}"
+nextcloud_server_ip:  "{{ lookup('env', 'NEXTCLOUD_SERVER_IP')  | default('10.0.0.45', true) }}"
+keycloak_server_ip:   "{{ lookup('env', 'KEYCLOAK_SERVER_IP')   | default('10.0.0.60', true) }}"
+vault_server_ip:      "{{ lookup('env', 'VAULT_SERVER_IP')      | default('10.0.0.65', true) }}"
+vaultwarden_server_ip: "{{ lookup('env', 'VAULTWARDEN_SERVER_IP') | default('10.0.0.70', true) }}"
+provisioner_server_ip: "{{ lookup('env', 'PROVISIONER_SERVER_IP') | default('10.0.0.5', true) }}"
+security_onion_server_ip: "{{ lookup('env', 'SECURITY_ONION_IP') | default('10.0.0.55', true) }}"
+
+# ── HashiCorp Vault (single source of truth: secrets.env) ────────────────────
+# Address that consumers use to read secrets. Defaults to the Caddy-fronted
+# external URL so a fresh clone doesn't need any local network shenanigans.
+# vault_token is typically an AppRole-issued infra-readonly/admin token —
+# NOT the root token from init.json (kept on the Vault VM only). Both default
+# to empty so nothing breaks if Vault isn't deployed yet — consumers still
+# fall back to the legacy plaintext keys above.
+vault_addr:    "{{ lookup('env', 'VAULT_ADDR')  | default('https://vault.int.example.com', true) }}"
+vault_token:   "{{ lookup('env', 'VAULT_TOKEN') | default('', true) }}"
+keycloak_client_secret_vault: "{{ lookup('env', 'KEYCLOAK_CLIENT_SECRET_VAULT') | default('', true) }}"
+
+# ── Credentials (single source of truth: secrets.env) ────────────────────────
+minio_root_user:       "{{ lookup('env', 'MINIO_ROOT_USER')       | default('minioadmin', true) }}"
+minio_root_password:   "{{ lookup('env', 'MINIO_ROOT_PASSWORD')   | default('', true) }}"
+restic_password:       "{{ lookup('env', 'RESTIC_PASSWORD')       | default('', true) }}"
+truenas_api_key:       "{{ lookup('env', 'TRUENAS_API_KEY')       | default('', true) }}"
+
+# ── Nextcloud credentials (single source of truth: secrets.env) ──────────────
+nextcloud_admin_user:     "{{ lookup('env', 'NEXTCLOUD_ADMIN_USER')     | default('admin', true) }}"
+nextcloud_admin_password: "{{ lookup('env', 'NEXTCLOUD_ADMIN_PASSWORD') | default('', true) }}"
+nextcloud_db_password:    "{{ lookup('env', 'NEXTCLOUD_DB_PASSWORD')    | default('', true) }}"
+
+# ── Keycloak credentials (single source of truth: secrets.env) ───────────────
+# Per-client secrets are read by both the Keycloak realm bootstrap and the
+# consumer role when it wires up OIDC (e.g. gitlab_rails['omniauth_providers']).
+keycloak_db_password:              "{{ lookup('env', 'KEYCLOAK_DB_PASSWORD')              | default('', true) }}"
+keycloak_admin_user:               "{{ lookup('env', 'KEYCLOAK_ADMIN_USER')               | default('admin', true) }}"
+keycloak_admin_password:           "{{ lookup('env', 'KEYCLOAK_ADMIN_PASSWORD')           | default('', true) }}"
+keycloak_client_secret_gitlab:     "{{ lookup('env', 'KEYCLOAK_CLIENT_SECRET_GITLAB')     | default('', true) }}"
+keycloak_client_secret_nextcloud:  "{{ lookup('env', 'KEYCLOAK_CLIENT_SECRET_NEXTCLOUD')  | default('', true) }}"
+keycloak_client_secret_grafana:    "{{ lookup('env', 'KEYCLOAK_CLIENT_SECRET_GRAFANA')    | default('', true) }}"
+keycloak_client_secret_minio:      "{{ lookup('env', 'KEYCLOAK_CLIENT_SECRET_MINIO')      | default('', true) }}"
+# NB: SO 2.4 OIDC is a Pro-licensed feature gated by SO's license server
+# (`odc` in the `features` pillar). Community edition silently no-ops;
+# we don't ship a security_onion client secret. See
+# docs/runbooks/security-onion-server.md §"Phase 4 — SSO".
+
+# Phase 2 — oauth2-proxy client secrets (per-service). Consumed by the
+# oauth2_proxy role on the Provisioner. One per protected upstream so a
+# secret leak blast-radius is scoped to a single service.
+keycloak_client_secret_oauth2_proxy_prometheus:   "{{ lookup('env', 'KEYCLOAK_CLIENT_SECRET_OAUTH2_PROXY_PROMETHEUS')   | default('', true) }}"
+keycloak_client_secret_oauth2_proxy_alertmanager: "{{ lookup('env', 'KEYCLOAK_CLIENT_SECRET_OAUTH2_PROXY_ALERTMANAGER') | default('', true) }}"
+keycloak_client_secret_oauth2_proxy_minio:        "{{ lookup('env', 'KEYCLOAK_CLIENT_SECRET_OAUTH2_PROXY_MINIO')        | default('', true) }}"
+keycloak_client_secret_vaultwarden:                "{{ lookup('env', 'KEYCLOAK_CLIENT_SECRET_VAULTWARDEN')               | default('', true) }}"
+
+# ── Monitoring credentials (single source of truth: secrets.env) ─────────────
+wazuh_api_password:       "{{ lookup('env', 'WAZUH_API_PASSWORD')       | default('', true) }}"
+wazuh_indexer_password:   "{{ lookup('env', 'WAZUH_INDEXER_PASSWORD')   | default('', true) }}"
+grafana_admin_password:   "{{ lookup('env', 'GRAFANA_ADMIN_PASSWORD')   | default('admin', true) }}"
+alertmanager_webhook_url: "{{ lookup('env', 'ALERTMANAGER_WEBHOOK_URL') | default('', true) }}"
+
+# ── Common system settings ─────────────────────────────────────────────────────
+timezone: "Europe/London"
+ssh_port: 22
+
+# ── Common packages installed on every VM (via common role) ───────────────────
+common_packages:
+  - curl
+  - wget
+  - vim
+  - htop
+  - net-tools
+  - unzip
+  - jq
+  - git
+  - python3
+  - python3-pip
+  - bzip2
+  - ca-certificates
+  - gnupg
+  - rsync
+  - tmux
+  - dnsutils

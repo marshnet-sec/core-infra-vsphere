@@ -1,0 +1,11 @@
+# roles/oauth2_proxy/handlers/main.yml
+---
+# --force-recreate because env changes (rotated client secret, upstream IP
+# change, skip_auth_regex edit) only propagate to a running oauth2-proxy
+# if the container is re-created — `docker compose up -d` alone sees
+# "already running" and skips.
+- name: Restart oauth2-proxy stack
+  command: docker compose up -d --force-recreate --remove-orphans
+  args:
+    chdir: "{{ oauth2_proxy_base_dir }}"
+  become: yes

@@ -1,0 +1,11 @@
+---
+# gitlab.yml — Configure the GitLab-Server (self-hosted GitLab CE Omnibus)
+- name: Configure GitLab Server
+  hosts: stack_gitlab
+  become: true
+  roles:
+    - common
+    - gitlab
+    - monitoring_client
+    - crowdsec_agent
+    - backup_client

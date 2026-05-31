@@ -1,0 +1,194 @@
+# roles/vaultwarden/tasks/firewall.yml
+#
+# Firewall has two layers because Vaultwarden runs in Docker:
+#
+# 1. UFW (host-level) — governs non-Docker host listeners (SSH, anything
+#    binding directly to the host IP).
+# 2. iptables DOCKER-USER chain — Docker-published ports bypass UFW because
+#    Docker installs DNAT rules in the nat table that fire BEFORE UFW gets
+#    to evaluate. DOCKER-USER is Docker's documented hook for operator
+#    overrides; rules here run FIRST in the FORWARD chain (before any
+#    DOCKER-FORWARD or ufw-* chains).
+#
+# Filtering uses `-m conntrack --ctorigdstport` so we match the ORIGINAL
+# destination port (8222) instead of the post-DNAT port (80, the container
+# port). Without this, we'd be filtering on the container's port, which
+# would catch every container's traffic.
+#
+# Toggled via: make enable-lockdown / disable-lockdown STACK=vaultwarden
+---
+# ── UFW layer (covers non-Docker host listeners) ────────────────────────────
+- name: UFW — open mode (no source restriction)
+  ufw:
+    rule: allow
+    port: "{{ item.port | string }}"
+    proto: "{{ item.proto }}"
+    comment: "{{ item.comment }}"
+    delete: "{{ firewall_lockdown_enabled | default(false) | bool }}"
+  loop: "{{ vaultwarden_firewall_ports }}"
+  when: item.lockdown_from is defined
+  become: yes
+
+- name: UFW — lockdown mode (scoped to upstream)
+  ufw:
+    rule: allow
+    from_ip: "{{ item.lockdown_from }}"
+    port: "{{ item.port | string }}"
+    proto: "{{ item.proto }}"
+    comment: "{{ item.comment }} [lockdown]"
+    delete: "{{ not (firewall_lockdown_enabled | default(false) | bool) }}"
+  loop: "{{ vaultwarden_firewall_ports }}"
+  when: item.lockdown_from is defined
+  become: yes
+
+- name: UFW — always-open (ports without lockdown_from opt-in)
+  ufw:
+    rule: allow
+    port: "{{ item.port | string }}"
+    proto: "{{ item.proto }}"
+    comment: "{{ item.comment }}"
+  loop: "{{ vaultwarden_firewall_ports }}"
+  when: item.lockdown_from is not defined
+  become: yes
+
+- name: UFW — reload
+  ufw:
+    state: reloaded
+  become: yes
+
+# ── DOCKER-USER layer (the actual lockdown gate for Docker-published ports) ─
+#
+# Rule order in DOCKER-USER (when lockdown is ON):
+#   1. ACCEPT ESTABLISHED,RELATED for ctorigdstport — return traffic from the
+#      container back to the client. Without this, SYN-ACK / HTTP responses
+#      get DROPped because their source IP is the container (172.18.x.x),
+#      not lockdown_from. Scoped to ctorigdstport so other containers'
+#      traffic isn't affected.
+#   2. ACCEPT NEW from lockdown_from on ctorigdstport — initial SYN from
+#      the allowed upstream.
+#   3. DROP everything else hitting ctorigdstport — initial SYNs from
+#      anyone other than lockdown_from.
+#
+# `iptables -C` returns 0 when the rule exists, non-zero when absent —
+# lets us use `failed_when: false` for idempotent add/remove.
+#
+# REBOOT CAVEAT: DOCKER-USER rules are NOT persisted across reboots. We
+# can't use iptables-persistent because it conflicts with UFW on Debian
+# (installing it triggers UFW removal). After a VM reboot, re-run
+# `make ansible STACK=vaultwarden` to re-apply the lockdown rules. A
+# systemd oneshot to apply on boot is a future enhancement.
+
+# Rule 1: ACCEPT return traffic (ESTABLISHED,RELATED)
+# `iptables -C` requires EXACT match including `-m comment` — matchers are
+# checked, not just the action. So the check must include the same comment
+# that the insert would set.
+- name: DOCKER-USER — check if ESTABLISHED,RELATED rule already present
+  shell: |
+    iptables -C DOCKER-USER -p tcp -m conntrack --ctorigdstport {{ item.port }} \
+      --ctstate ESTABLISHED,RELATED \
+      -m comment --comment "vaultwarden lockdown estab" \
+      -j ACCEPT 2>/dev/null
+  register: _vw_estab_check
+  changed_when: false
+  failed_when: false
+  loop: "{{ vaultwarden_firewall_ports }}"
+  when: item.lockdown_from is defined
+  become: yes
+
+- name: DOCKER-USER — insert ESTABLISHED,RELATED ACCEPT (lockdown ON)
+  shell: |
+    iptables -I DOCKER-USER 1 -p tcp -m conntrack --ctorigdstport {{ item.item.port }} \
+      --ctstate ESTABLISHED,RELATED -j ACCEPT \
+      -m comment --comment "vaultwarden lockdown estab"
+  loop: "{{ _vw_estab_check.results }}"
+  when:
+    - firewall_lockdown_enabled | default(false) | bool
+    - item.item.lockdown_from is defined
+    - item.rc != 0
+  become: yes
+
+- name: DOCKER-USER — remove ESTABLISHED,RELATED ACCEPT (lockdown OFF)
+  shell: |
+    iptables -D DOCKER-USER -p tcp -m conntrack --ctorigdstport {{ item.item.port }} \
+      --ctstate ESTABLISHED,RELATED -j ACCEPT \
+      -m comment --comment "vaultwarden lockdown estab"
+  loop: "{{ _vw_estab_check.results }}"
+  when:
+    - not (firewall_lockdown_enabled | default(false) | bool)
+    - item.item.lockdown_from is defined
+    - item.rc == 0
+  become: yes
+
+# Rule 2: ACCEPT new connections from lockdown_from
+- name: DOCKER-USER — check if ACCEPT rule already present
+  shell: |
+    iptables -C DOCKER-USER -p tcp -m conntrack --ctorigdstport {{ item.port }} \
+      -s {{ item.lockdown_from }} \
+      -m comment --comment "vaultwarden lockdown allow" \
+      -j ACCEPT 2>/dev/null
+  register: _vw_accept_check
+  changed_when: false
+  failed_when: false
+  loop: "{{ vaultwarden_firewall_ports }}"
+  when: item.lockdown_from is defined
+  become: yes
+
+- name: DOCKER-USER — insert ACCEPT for lockdown_from (lockdown ON)
+  shell: |
+    iptables -I DOCKER-USER -p tcp -m conntrack --ctorigdstport {{ item.item.port }} \
+      -s {{ item.item.lockdown_from }} -j ACCEPT \
+      -m comment --comment "vaultwarden lockdown allow"
+  loop: "{{ _vw_accept_check.results }}"
+  when:
+    - firewall_lockdown_enabled | default(false) | bool
+    - item.item.lockdown_from is defined
+    - item.rc != 0
+  become: yes
+
+- name: DOCKER-USER — remove ACCEPT for lockdown_from (lockdown OFF)
+  shell: |
+    iptables -D DOCKER-USER -p tcp -m conntrack --ctorigdstport {{ item.item.port }} \
+      -s {{ item.item.lockdown_from }} -j ACCEPT \
+      -m comment --comment "vaultwarden lockdown allow"
+  loop: "{{ _vw_accept_check.results }}"
+  when:
+    - not (firewall_lockdown_enabled | default(false) | bool)
+    - item.item.lockdown_from is defined
+    - item.rc == 0
+  become: yes
+
+- name: DOCKER-USER — check if DROP rule already present
+  shell: |
+    iptables -C DOCKER-USER -p tcp -m conntrack --ctorigdstport {{ item.port }} \
+      -m comment --comment "vaultwarden lockdown drop" \
+      -j DROP 2>/dev/null
+  register: _vw_drop_check
+  changed_when: false
+  failed_when: false
+  loop: "{{ vaultwarden_firewall_ports }}"
+  when: item.lockdown_from is defined
+  become: yes
+
+- name: DOCKER-USER — append DROP for everything else (lockdown ON)
+  shell: |
+    iptables -A DOCKER-USER -p tcp -m conntrack --ctorigdstport {{ item.item.port }} \
+      -j DROP \
+      -m comment --comment "vaultwarden lockdown drop"
+  loop: "{{ _vw_drop_check.results }}"
+  when:
+    - firewall_lockdown_enabled | default(false) | bool
+    - item.item.lockdown_from is defined
+    - item.rc != 0
+  become: yes
+
+- name: DOCKER-USER — remove DROP rule (lockdown OFF)
+  shell: |
+    iptables -D DOCKER-USER -p tcp -m conntrack --ctorigdstport {{ item.item.port }} \
+      -j DROP \
+      -m comment --comment "vaultwarden lockdown drop"
+  loop: "{{ _vw_drop_check.results }}"
+  when:
+    - not (firewall_lockdown_enabled | default(false) | bool)
+    - item.item.lockdown_from is defined
+    - item.rc == 0
+  become: yes

@@ -1,0 +1,71 @@
+<!--
+  Wazuh Agent configuration (Security Onion host — Oracle Linux 9)
+  Managed by Ansible — do not edit manually
+  Host: {{ inventory_hostname }}
+-->
+<ossec_config>
+  <client>
+    <server>
+      <address>{{ monitoring_server_ip }}</address>
+      <port>{{ wazuh_agent_port }}</port>
+      <protocol>tcp</protocol>
+    </server>
+    <enrollment>
+      <enabled>yes</enabled>
+      <manager_address>{{ monitoring_server_ip }}</manager_address>
+      <port>1515</port>
+      <agent_name>{{ inventory_hostname }}</agent_name>
+      <groups>{{ monitoring_wazuh_groups }}</groups>
+    </enrollment>
+    <notify_time>10</notify_time>
+    <time-reconnect>60</time-reconnect>
+  </client>
+
+  <syscheck>
+    <disabled>no</disabled>
+    <frequency>43200</frequency>
+    <scan_on_start>yes</scan_on_start>
+{% for path in monitoring_fim_paths %}
+    <directories check_all="yes" realtime="yes">{{ path }}</directories>
+{% endfor %}
+    <ignore>/etc/mtab</ignore>
+    <ignore>/etc/hosts.deny</ignore>
+    <ignore>/etc/random-seed</ignore>
+    <ignore>/etc/adjtime</ignore>
+    <!-- SO reconciles /etc/salt constantly — skip to avoid FIM spam -->
+    <ignore type="sregex">^/etc/salt/</ignore>
+    <ignore type="sregex">^/opt/so/saltstack/default/</ignore>
+    <skip_nfs>yes</skip_nfs>
+    <skip_dev>yes</skip_dev>
+    <skip_proc>yes</skip_proc>
+    <skip_sys>yes</skip_sys>
+  </syscheck>
+
+  <rootcheck>
+    <disabled>no</disabled>
+    <check_files>yes</check_files>
+    <check_trojans>yes</check_trojans>
+    <check_dev>yes</check_dev>
+    <check_sys>yes</check_sys>
+    <check_pids>yes</check_pids>
+    <check_ports>yes</check_ports>
+    <check_if>yes</check_if>
+  </rootcheck>
+
+{% for lf in monitoring_log_files %}
+  <localfile>
+    <log_format>{{ lf.format }}</log_format>
+    <location>{{ lf.location }}</location>
+  </localfile>
+{% endfor %}
+
+  <!-- Forward SO's own Salt master log so we see Salt failures in Wazuh -->
+  <localfile>
+    <log_format>syslog</log_format>
+    <location>/opt/so/log/salt/master</location>
+  </localfile>
+
+  <active-response>
+    <disabled>yes</disabled>
+  </active-response>
+</ossec_config>

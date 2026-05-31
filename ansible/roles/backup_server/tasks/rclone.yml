@@ -1,0 +1,60 @@
+---
+# roles/backup_server/tasks/rclone.yml
+# Installs rclone, configures MinIO → NFS sync, installs daily cron job.
+
+- name: Check if rclone is already installed
+  command: rclone version
+  register: rclone_installed
+  ignore_errors: true
+  changed_when: false
+
+- name: Download and install rclone
+  shell: |
+    curl -fsSL https://downloads.rclone.org/v{{ rclone_version }}/rclone-v{{ rclone_version }}-linux-amd64.zip \
+      -o /tmp/rclone.zip
+    unzip -o /tmp/rclone.zip -d /tmp/rclone-extract
+    install -m 755 /tmp/rclone-extract/rclone-v{{ rclone_version }}-linux-amd64/rclone /usr/local/bin/rclone
+    rm -rf /tmp/rclone.zip /tmp/rclone-extract
+  become: yes
+  when: rclone_installed.rc != 0 or rclone_version not in rclone_installed.stdout
+
+- name: Create rclone config directory
+  file:
+    path: "{{ rclone_config_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+  become: yes
+
+- name: Template rclone configuration
+  template:
+    src: rclone.conf.j2
+    dest: "{{ rclone_config_dir }}/rclone.conf"
+    owner: root
+    group: root
+    mode: '0600'
+  become: yes
+
+- name: Create rclone log directory
+  file:
+    path: "{{ rclone_log_file | dirname }}"
+    state: directory
+    mode: '0755'
+  become: yes
+
+- name: Install rclone sync cron job (MinIO → NAS)
+  cron:
+    name: "rclone-minio-to-nas"
+    minute:  "{{ rclone_cron_minute }}"
+    hour:    "{{ rclone_cron_hour }}"
+    day:     "{{ rclone_cron_day }}"
+    month:   "{{ rclone_cron_month }}"
+    weekday: "{{ rclone_cron_weekday }}"
+    job: >-
+      /usr/local/bin/rclone sync minio: {{ backup_nfs_mount_point }}
+      --log-file {{ rclone_log_file }}
+      --log-level INFO
+      2>&1
+    user: root
+  become: yes

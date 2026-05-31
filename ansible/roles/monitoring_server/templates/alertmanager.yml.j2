@@ -1,0 +1,42 @@
+# Alertmanager configuration
+# Managed by Ansible — do not edit manually
+
+global:
+  resolve_timeout: 5m
+
+route:
+  group_by: ['alertname', 'instance']
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  receiver: 'default'
+  routes:
+    - match:
+        severity: critical
+      repeat_interval: 1h
+      receiver: 'default'
+
+receivers:
+  - name: 'default'
+{% if alertmanager_slack_webhook_url | length > 0 %}
+    slack_configs:
+      - api_url: '{{ alertmanager_slack_webhook_url }}'
+        channel: '{{ alertmanager_slack_channel }}'
+        send_resolved: true
+        title: '{% raw %}{{ if eq .Status "firing" }}🔥 FIRING{% else %}✅ RESOLVED{% end %}: {{ .GroupLabels.alertname }}{% endraw %}'
+        text: >-
+          {% raw %}{{ range .Alerts }}
+          *Alert:* {{ .Annotations.summary }}
+          *Severity:* {{ .Labels.severity }}
+          *Instance:* {{ .Labels.instance }}{{ if .Labels.vm }} ({{ .Labels.vm }}){{ end }}
+          *Details:* {{ .Annotations.description }}
+          {{ end }}{% endraw %}
+        color: '{% raw %}{{ if eq .Status "firing" }}{{ if eq (index .Alerts 0).Labels.severity "critical" }}danger{{ else }}warning{{ end }}{{ else }}good{{ end }}{% endraw %}'
+{% endif %}
+
+inhibit_rules:
+  - source_match:
+      severity: critical
+    target_match:
+      severity: warning
+    equal: ['alertname', 'instance']

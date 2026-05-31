@@ -1,0 +1,46 @@
+# roles/keycloak/tasks/main.yml
+---
+- name: Validate required secrets are set
+  fail:
+    msg: |
+      KEYCLOAK_DB_PASSWORD and KEYCLOAK_ADMIN_PASSWORD must be set in secrets.env.
+  when: keycloak_db_password | length == 0 or keycloak_bootstrap_admin_password | length == 0
+  tags: [always]
+
+- name: Include Docker installation tasks
+  include_tasks: docker.yml
+  tags: [docker, setup]
+
+- name: Include directory setup tasks
+  include_tasks: directories.yml
+  tags: [directories, setup]
+
+- name: Include realm bootstrap tasks
+  include_tasks: realm.yml
+  tags: [realm, setup]
+
+- name: Include Docker Compose deployment tasks
+  include_tasks: compose.yml
+  tags: [compose, deploy]
+
+- name: Include firewall configuration tasks
+  include_tasks: firewall.yml
+  tags: [firewall, setup]
+
+- name: Include health check tasks
+  include_tasks: healthcheck.yml
+  tags: [healthcheck, deploy]
+
+# Brownfield client reconciliation — runs kcadm against the live
+# Keycloak to upsert every entry in `keycloak_clients`. Skipped on a
+# fresh install because `--import-realm` from realm.yml already seeded
+# them at first boot. `apply: tags:` propagates the clients tag to the
+# inner tasks (include_tasks is dynamic; without apply, --tags clients
+# would gate the include but never run the children — same footgun we
+# hit with the gitlab oidc wiring earlier).
+- name: Include Keycloak client sync tasks
+  include_tasks:
+    file: sync_clients.yml
+    apply:
+      tags: [clients]
+  tags: [clients]

@@ -1,0 +1,87 @@
+---
+# roles/security_onion_config/defaults/main.yml
+#
+# Post-install integration for a Security Onion 2.4 standalone.
+# SO is Oracle Linux 9 under the hood and is heavily Salt-managed — this
+# role therefore touches the host as LITTLE as possible. Specifically:
+#
+#   - No package upgrades (that's `soup`'s job).
+#   - No direct /etc/firewalld edits (we go through `so-allow`).
+#   - No apt — everything here is RPM or static binary.
+#
+# What the role DOES:
+#   - Installs node_exporter (static binary) so Prometheus can scrape it.
+#   - Installs and registers the Wazuh agent via the wazuh RPM repo.
+#   - Optionally drops the SOC SSO pillar (OIDC → Keycloak) — toggled by
+#     `so_oidc_enabled`, same pattern as other consumers in SSO Phase 1.
+#   - Optionally mounts an NFS archive share for cold PCAP offload —
+#     OFF by default; enable when retention pressure shows up.
+
+# ── Versions (overridden by group_vars/all via versions.env) ─────────────────
+node_exporter_version: "{{ lookup('env', 'NODE_EXPORTER_VERSION') | default('1.8.2', true) }}"
+wazuh_version:         "{{ lookup('env', 'WAZUH_VERSION')         | default('4.9.2', true) }}"
+
+# ── Node Exporter ────────────────────────────────────────────────────────────
+node_exporter_port: 9100
+node_exporter_bin: /usr/local/bin/node_exporter
+node_exporter_textfile_dir: /var/lib/node_exporter/textfile_collector
+node_exporter_user: node_exporter
+node_exporter_group: node_exporter
+
+# ── Wazuh agent ──────────────────────────────────────────────────────────────
+wazuh_agent_port: 1514
+# Security Onion's host should be in the 'default' group AND a scoped
+# 'security_onion' group so Wazuh-side FIM/rule tuning can target it
+# without leaking to other Linux hosts.
+monitoring_wazuh_groups: "default,security_onion"
+
+# ── Monitoring server reachability ───────────────────────────────────────────
+monitoring_server_ip: "{{ lookup('env', 'MONITORING_SERVER_IP') | default('10.10.40.35', true) }}"
+
+# ── FIM paths tuned for a Security Onion host ────────────────────────────────
+# SO owns vast parts of /etc via Salt — monitoring everything would produce
+# constant FIM noise from Salt's own renders. Scope FIM to the parts a human
+# operator realistically modifies or that indicate tampering.
+monitoring_fim_paths:
+  - /etc/ssh
+  - /etc/passwd
+  - /etc/shadow
+  - /etc/sudoers
+  - /etc/sudoers.d
+  - /etc/crontab
+  - /etc/cron.d
+
+# ── Log files to tail into Wazuh ─────────────────────────────────────────────
+monitoring_log_files:
+  - { format: "syslog",  location: "/var/log/secure" }      # RHEL auth log
+  - { format: "syslog",  location: "/var/log/messages" }
+  - { format: "syslog",  location: "/var/log/audit/audit.log" }
+  - { format: "syslog",  location: "/var/log/dnf.log" }
+
+# ── Caddy source IP (allowed to probe SO directly) ───────────────────────────
+# The Provisioner (which runs Caddy) sits on VLAN 40 — one of the
+# 10.10.40.0/24 hosts. `so-allow` takes a /32 or CIDR.
+security_onion_caddy_source_cidr: "10.10.40.0/24"
+
+# NB: NO SSO/OIDC vars.
+# SO 2.4 OIDC is a Pro-licensed feature gated by SO's license server
+# (`'odc' in features` in the kratos.yaml.jinja template). The community
+# edition silently drops the config; the Elastic License 2.0 forbids
+# circumventing the gate. SOC stays on local auth. See
+# docs/runbooks/security-onion-server.md §"Phase 4 — SSO".
+
+# Optional NFS archive mount (deferred — off by default) ──────────────────────
+so_nfs_archive_enabled: false
+so_nfs_archive_server: "{{ truenas_ip | default('10.10.40.11') }}"
+so_nfs_archive_export: "/mnt/POOL01/security-onion-archive"
+so_nfs_archive_mount_point: "/nsm/archive"
+so_nfs_archive_options: "rw,hard,noatime,vers=4.1,_netdev"
+
+# ── Inbound firewall (via so-allow) ──────────────────────────────────────────
+# SO's firewalld is managed by Salt and reconciles every so often; we add
+# entries via the SO-provided `so-allow` helper which writes into a Salt
+# pillar that survives reconciliation.
+security_onion_allow_sources:
+  - { cidr: "10.10.40.0/24", role: "analyst",   comment: "VLAN 40 SERVERS: Caddy + admins" }
+  - { cidr: "10.10.10.0/24", role: "analyst",   comment: "VLAN 10 MGMT: break-glass admin" }
+  - { cidr: "172.16.10.0/24", role: "analyst",  comment: "WireGuard peers" }

@@ -1,0 +1,15 @@
+# rclone configuration for MinIO → NAS backup sync
+# Managed by Ansible — do not edit manually
+#
+# Sync command (installed as cron job):
+#   rclone sync minio: {{ backup_nfs_mount_point }}
+#
+# The [minio] S3 remote points at the local MinIO instance.
+# The destination is an absolute local path (NFS mount) — no remote definition needed.
+
+[minio]
+type = s3
+provider = Minio
+endpoint = http://localhost:{{ minio_api_port }}
+access_key_id = {{ minio_root_user }}
+secret_access_key = {{ minio_root_password }}

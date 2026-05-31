@@ -1,0 +1,41 @@
+---
+# roles/backup_server/tasks/healthcheck.yml
+
+- name: Wait for MinIO API health endpoint
+  uri:
+    url: "http://localhost:{{ minio_api_port }}/minio/health/live"
+    status_code: 200
+    timeout: 10
+  register: minio_health
+  retries: 10
+  delay: 6
+  until: minio_health.status == 200
+  become: yes
+
+- name: Verify MinIO console is reachable
+  wait_for:
+    host: localhost
+    port: "{{ minio_console_port }}"
+    timeout: 30
+  become: yes
+
+- name: Verify NFS backup mount is mounted
+  shell: mountpoint -q {{ backup_nfs_mount_point }}
+  register: nfs_mountpoint
+  changed_when: false
+  failed_when: nfs_mountpoint.rc != 0
+  become: yes
+
+- name: Verify rclone is installed
+  command: rclone version
+  register: rclone_ver
+  changed_when: false
+
+- name: Display backup server health summary
+  debug:
+    msg:
+      - "MinIO API:     http://{{ ansible_host }}:{{ minio_api_port }}  [OK]"
+      - "MinIO Console: http://{{ ansible_host }}:{{ minio_console_port }}  [OK]"
+      - "NFS mount:     {{ backup_nfs_mount_point }} ({{ backup_nas_ip }}:{{ backup_nas_share }})  [OK]"
+      - "Rclone:        {{ rclone_ver.stdout_lines[0] }}  [OK]"
+      - "Buckets:       {{ minio_buckets | join(', ') }}"

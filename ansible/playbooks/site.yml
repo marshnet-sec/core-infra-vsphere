@@ -1,0 +1,13 @@
+---
+# site.yml — Master playbook: deploys all non-provisioner stacks.
+# Run via: make ansible STACK=all
+# Or directly: ansible-playbook ansible/playbooks/site.yml
+#
+# To target a single stack, use the per-stack playbooks:
+#   ansible-playbook ansible/playbooks/dev.yml
+
+- import_playbook: keycloak.yml
+- import_playbook: dev.yml
+- import_playbook: nextcloud.yml
+- import_playbook: unifi.yml
+- import_playbook: vaultwarden.yml

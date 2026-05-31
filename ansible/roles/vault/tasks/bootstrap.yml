@@ -1,0 +1,132 @@
+# roles/vault/tasks/bootstrap.yml
+# Tagged 'bootstrap'. Runs once Vault is initialised + unsealed. Idempotent
+# — every operation checks current state before mutating. Reads the root
+# token from /etc/vault.d/init.json on the Vault VM (operator places this
+# file after the first `vault operator init`).
+#
+# What this configures (none of which is destructive):
+#   - kv-v2 secrets engine at `secret/`
+#   - Policies: infra-readonly, infra-admin
+#   - approle auth method (for Ansible/Terraform/CI agents)
+#
+# OIDC federation lives in oidc.yml (separate, opt-in).
+---
+# Check seal status inline. Can't rely on the `vault_is_ready` fact from
+# healthcheck.yml because `TAGS=bootstrap` skips healthcheck entirely
+# (different tag), so the fact would stay at its default `false` and we'd
+# exit even on a healthy unsealed Vault.
+- name: Read Vault seal status
+  uri:
+    url: "http://127.0.0.1:{{ vault_http_port }}/v1/sys/seal-status"
+    return_content: yes
+    status_code: 200
+  register: vault_seal_status
+  become: yes
+
+- name: Skip bootstrap when Vault is sealed/uninitialised
+  meta: end_role
+  when: not vault_seal_status.json.initialized or vault_seal_status.json.sealed
+
+- name: Read root token from /etc/vault.d/init.json
+  slurp:
+    src: "{{ vault_etc_dir }}/init.json"
+  register: vault_init_blob
+  become: yes
+  failed_when: false
+
+- name: Stop bootstrap if init.json is missing
+  fail:
+    msg: |
+      {{ vault_etc_dir }}/init.json not found on the Vault VM.
+      Bootstrap requires the root token from `vault operator init` output.
+      See docs/runbooks/vault-server.md "First-boot init".
+  when: vault_init_blob.content is not defined
+
+- name: Parse root token from init.json
+  set_fact:
+    vault_root_token: "{{ (vault_init_blob.content | b64decode | from_json).root_token }}"
+  no_log: true
+
+- name: Set common Vault env for kcadm-style calls
+  set_fact:
+    _vault_env:
+      VAULT_ADDR: "http://127.0.0.1:{{ vault_http_port }}"
+      VAULT_TOKEN: "{{ vault_root_token }}"
+      VAULT_FORMAT: json
+  no_log: true
+
+# ── kv-v2 at secret/ ──────────────────────────────────────────────────────────
+- name: List enabled secrets engines
+  command: vault secrets list -format=json
+  environment: "{{ _vault_env }}"
+  register: vault_mounts
+  changed_when: false
+  no_log: true
+
+- name: Enable kv-v2 at secret/
+  command: vault secrets enable -path=secret -version=2 kv
+  environment: "{{ _vault_env }}"
+  when: '"secret/" not in (vault_mounts.stdout | from_json)'
+  no_log: true
+
+# ── Policies ──────────────────────────────────────────────────────────────────
+- name: Render policy files into vault_config_dir
+  copy:
+    dest: "{{ vault_config_dir }}/policy-{{ item.name }}.hcl"
+    content: "{{ item.body }}"
+    mode: '0640'
+    owner: root
+    group: '1000'
+  loop:
+    - name: infra-readonly
+      body: |
+        # Read-only access to all stack and infra secrets. Used by the
+        # Ansible/Terraform consumers via AppRole.
+        path "secret/data/infra/*"  { capabilities = ["read", "list"] }
+        path "secret/data/stacks/*" { capabilities = ["read", "list"] }
+        path "secret/metadata/*"    { capabilities = ["read", "list"] }
+    - name: infra-admin
+      body: |
+        # Full control over the infra/stacks namespaces. Use sparingly —
+        # bind to `oidc` group `infra-admins` (see oidc.yml) or to a
+        # named approle for the migration script.
+        path "secret/*"             { capabilities = ["create","read","update","delete","list"] }
+        path "sys/mounts/*"         { capabilities = ["read", "list"] }
+        path "sys/policies/acl/*"   { capabilities = ["create","read","update","delete","list"] }
+  loop_control:
+    label: "{{ item.name }}"
+  become: yes
+
+- name: Apply policies
+  command: vault policy write {{ item }} {{ vault_config_dir }}/policy-{{ item }}.hcl
+  environment: "{{ _vault_env }}"
+  loop:
+    - infra-readonly
+    - infra-admin
+  no_log: true
+  changed_when: true   # vault policy write is always declarative + idempotent
+
+# ── AppRole auth ──────────────────────────────────────────────────────────────
+- name: List enabled auth methods
+  command: vault auth list -format=json
+  environment: "{{ _vault_env }}"
+  register: vault_auths
+  changed_when: false
+  no_log: true
+
+- name: Enable approle auth
+  command: vault auth enable approle
+  environment: "{{ _vault_env }}"
+  when: '"approle/" not in (vault_auths.stdout | from_json)'
+  no_log: true
+
+- name: Create/update infra-readonly approle
+  command: >
+    vault write auth/approle/role/infra-readonly
+      token_policies=infra-readonly
+      token_ttl=1h
+      token_max_ttl=4h
+      secret_id_ttl=24h
+  environment: "{{ _vault_env }}"
+  no_log: true
+  changed_when: true

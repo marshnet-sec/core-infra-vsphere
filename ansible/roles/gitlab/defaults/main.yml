@@ -1,0 +1,86 @@
+---
+# roles/gitlab/defaults/main.yml
+
+# =====================================================
+# GITLAB CE (Omnibus)
+# =====================================================
+# Self-hosted GitLab Community Edition, installed from the official Omnibus
+# apt repository (https://packages.gitlab.com/gitlab/gitlab-ce).
+#
+# IMPORTANT — external_url must be set BEFORE the first `gitlab-ctl reconfigure`.
+# Omnibus bakes this URL into the Rails config, the Git clone URLs that the web
+# UI advertises, and the internal auth flows. Changing it after the fact is
+# possible but requires editing /etc/gitlab/gitlab.rb and re-running reconfigure,
+# and any existing Git remotes on developer machines must be updated.
+#
+# This role therefore:
+#   1. Writes gitlab.rb with the correct external_url
+#   2. Waits for Caddy to be reachable on that URL (via the provisioner stack)
+#   3. Runs `gitlab-ctl reconfigure`
+# Deploy order:  provisioner  →  gitlab  (so the Caddy route + DNS exist first).
+
+gitlab_edition: "gitlab-ce"
+
+# Pin a specific package version for reproducibility. Upgrade by bumping
+# GITLAB_VERSION in versions.env. See available versions:
+# https://packages.gitlab.com/gitlab/gitlab-ce
+gitlab_version: "{{ lookup('env', 'GITLAB_VERSION') | default('18.10.3-ce.0', true) }}"
+
+# ── External URL ──────────────────────────────────────────────────────────────
+# Must match the Caddy route in stack_provisioner/main.yml:caddy_services.
+gitlab_external_url: "https://gitlab.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}"
+
+# ── Ports ─────────────────────────────────────────────────────────────────────
+# GitLab runs its bundled nginx on HTTP only; Caddy (on the Provisioner)
+# terminates TLS and reverse-proxies here.
+gitlab_internal_http_port: 80
+
+# Git SSH — served by the host's OpenSSH daemon (Omnibus installs a `git`
+# system user + AuthorizedKeysCommand). Kept on port 22 for zero client-side
+# config; admin SSH (debian@) shares the same port.
+gitlab_ssh_port: 22
+
+# ── Initial root password ─────────────────────────────────────────────────────
+# Omnibus writes the auto-generated root password to
+#   /etc/gitlab/initial_root_password
+# for 24 h after first reconfigure. Set GITLAB_ROOT_PASSWORD in secrets.env
+# (>= 8 chars) to pre-seed it instead — otherwise leave unset and read the
+# file on first login.
+gitlab_initial_root_password: "{{ lookup('env', 'GITLAB_ROOT_PASSWORD') | default('', true) }}"
+
+# ── APT repo ──────────────────────────────────────────────────────────────────
+gitlab_apt_repo_url:  "https://packages.gitlab.com/gitlab/{{ gitlab_edition }}"
+gitlab_apt_repo_key:  "https://packages.gitlab.com/gitlab/{{ gitlab_edition }}/gpgkey"
+gitlab_apt_keyring:   "/usr/share/keyrings/gitlab-archive-keyring.gpg"
+
+# ── Runtime dependencies of the Omnibus installer ─────────────────────────────
+gitlab_packages:
+  - curl
+  - openssh-server
+  - ca-certificates
+  - perl
+  - tzdata
+
+# ── Firewall ──────────────────────────────────────────────────────────────────
+# 22/tcp is left untouched (host SSH already open via common role).
+gitlab_firewall_ports:
+  - { port: "80",   proto: tcp, comment: "GitLab nginx (HTTP, Caddy upstream)" }
+
+# ── SSO / OIDC (Keycloak) ─────────────────────────────────────────────────────
+# Default off so re-running the role on a running GitLab never changes the auth
+# flow by accident. Flip to true (via `make enable-sso STACK=gitlab` or adding
+# it to stack_gitlab group_vars) only after Keycloak is up and the `gitlab`
+# client exists in the homelab realm.
+# Reference: https://docs.gitlab.com/ee/administration/auth/oidc.html
+gitlab_oidc_enabled: false
+gitlab_oidc_issuer:        "https://sso.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}/realms/homelab"
+gitlab_oidc_client_id:     "gitlab"
+gitlab_oidc_client_secret: "{{ keycloak_client_secret_gitlab | default('') }}"
+# Auto-link existing local accounts by verified email so users don't lose
+# their projects when SSO lands. Requires the email in Keycloak to be marked
+# verified.
+gitlab_oidc_auto_link_email: true
+# Block auto-created users until an admin approves them. Safer default for
+# a home lab where anyone with a Keycloak account would otherwise get a
+# working GitLab identity on first login.
+gitlab_oidc_block_auto_created: true

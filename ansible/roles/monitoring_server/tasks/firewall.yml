@@ -1,0 +1,82 @@
+---
+# roles/monitoring_server/tasks/firewall.yml — UFW rules for monitoring services
+
+- name: Allow Wazuh Manager agent registration (TCP {{ wazuh_manager_port }})
+  community.general.ufw:
+    rule: allow
+    port: "{{ wazuh_manager_port }}"
+    proto: tcp
+    comment: "Wazuh Manager agent communication"
+  become: yes
+
+- name: Allow Wazuh API (TCP {{ wazuh_api_port }})
+  community.general.ufw:
+    rule: allow
+    port: "{{ wazuh_api_port }}"
+    proto: tcp
+    comment: "Wazuh Manager API"
+  become: yes
+
+- name: Allow Wazuh Dashboard (TCP {{ wazuh_dashboard_port }})
+  community.general.ufw:
+    rule: allow
+    port: "{{ wazuh_dashboard_port }}"
+    proto: tcp
+    comment: "Wazuh Dashboard"
+  become: yes
+
+- name: Allow Prometheus (TCP {{ prometheus_port }})
+  community.general.ufw:
+    rule: allow
+    port: "{{ prometheus_port }}"
+    proto: tcp
+    comment: "Prometheus"
+  become: yes
+
+- name: Allow Grafana (TCP {{ grafana_port }})
+  community.general.ufw:
+    rule: allow
+    port: "{{ grafana_port }}"
+    proto: tcp
+    comment: "Grafana"
+  become: yes
+
+- name: Allow Alertmanager (TCP {{ alertmanager_port }})
+  community.general.ufw:
+    rule: allow
+    port: "{{ alertmanager_port }}"
+    proto: tcp
+    comment: "Alertmanager"
+  become: yes
+
+- name: Allow Blackbox Exporter (TCP {{ blackbox_exporter_port }})
+  community.general.ufw:
+    rule: allow
+    port: "{{ blackbox_exporter_port }}"
+    proto: tcp
+    comment: "Blackbox Exporter"
+  become: yes
+
+- name: Allow Loki ingest + query API (TCP {{ loki_port }})
+  community.general.ufw:
+    rule: allow
+    port: "{{ loki_port }}"
+    proto: tcp
+    comment: "Loki HTTP API (Promtail push, Grafana queries)"
+  become: yes
+
+- name: Allow CrowdSec LAPI (TCP {{ crowdsec_lapi_port }})
+  community.general.ufw:
+    rule: allow
+    port: "{{ crowdsec_lapi_port }}"
+    proto: tcp
+    comment: "CrowdSec LAPI (agent alerts, bouncer decisions)"
+  become: yes
+
+- name: Allow Wazuh agent enrollment (TCP 1515)
+  community.general.ufw:
+    rule: allow
+    port: "1515"
+    proto: tcp
+    comment: "Wazuh agent enrollment"
+  become: yes

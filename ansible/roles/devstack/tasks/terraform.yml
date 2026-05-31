@@ -1,0 +1,94 @@
+# roles/devstack/tasks/terraform.yml
+# Installs tfenv and Terraform {{ terraform_version }}
+---
+- name: Check if tfenv is already installed
+  stat:
+    path: "{{ tfenv_root }}"
+  register: tfenv_check
+
+- name: Create tfenv directory
+  file:
+    path: "{{ tfenv_root }}"
+    state: directory
+    mode: '0755'
+  become: yes
+
+- name: Configure git safe directory for tfenv
+  community.general.git_config:
+    name: safe.directory
+    scope: global
+    value: "{{ tfenv_root }}"
+  become: yes
+
+- name: Clone tfenv repository
+  git:
+    repo: "https://github.com/tfutils/tfenv.git"
+    dest: "{{ tfenv_root }}"
+    depth: 1
+    force: yes
+  become: yes
+
+- name: Create symbolic links for tfenv binaries
+  file:
+    src: "{{ tfenv_root }}/bin/{{ item }}"
+    dest: "/usr/local/bin/{{ item }}"
+    state: link
+    force: yes
+  loop:
+    - tfenv
+    - terraform
+  become: yes
+
+- name: Create tfenv versions directory
+  file:
+    path: "{{ tfenv_root }}/versions"
+    state: directory
+    owner: "{{ devstack_user }}"
+    group: "{{ devstack_group }}"
+    mode: '0755'
+  become: yes
+
+- name: Create .terraform-version file
+  copy:
+    content: "{{ terraform_version }}"
+    dest: "{{ tfenv_root }}/.terraform-version"
+    owner: "{{ devstack_user }}"
+    group: "{{ devstack_group }}"
+    mode: '0644'
+  become: yes
+
+- name: Install Terraform {{ terraform_version }} via tfenv
+  shell: /usr/local/bin/tfenv install {{ terraform_version }}
+  become: yes
+  environment:
+    TFENV_ROOT: "{{ tfenv_root }}"
+  args:
+    creates: "{{ tfenv_root }}/versions/{{ terraform_version }}"
+
+- name: Set Terraform {{ terraform_version }} as active version
+  shell: /usr/local/bin/tfenv use {{ terraform_version }}
+  become: yes
+  environment:
+    TFENV_ROOT: "{{ tfenv_root }}"
+  changed_when: false
+
+- name: Set tfenv directory ownership
+  file:
+    path: "{{ tfenv_root }}"
+    state: directory
+    recurse: yes
+    owner: "{{ devstack_user }}"
+    group: "{{ devstack_group }}"
+    mode: '0755'
+  become: yes
+
+- name: Verify Terraform installation
+  command: /usr/local/bin/terraform version
+  environment:
+    TFENV_ROOT: "{{ tfenv_root }}"
+  register: terraform_version_check
+  changed_when: false
+
+- name: Display Terraform version
+  debug:
+    msg: "{{ terraform_version_check.stdout_lines[0] }}"

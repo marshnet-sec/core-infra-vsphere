@@ -1,0 +1,82 @@
+# Caddy reverse proxy configuration
+# Managed by Ansible - Do not edit manually
+#
+# Wildcard certificate for *.{{ caddy_base_domain }}
+# Obtained via Cloudflare DNS-01 challenge (Let's Encrypt)
+
+# Global options
+{
+{% if caddy_acme_ca %}
+	acme_ca {{ caddy_acme_ca }}
+{% endif %}
+{% if crowdsec_caddy_bouncer_enabled | default(false) | bool %}
+	# CrowdSec bouncer — pulls active decisions from the central LAPI on
+	# the Monitoring-Server. A 403 is returned for any IP listed in
+	# `cscli decisions list`. Streaming is on by default in v0.12+ (the
+	# old `enable_streaming` token was removed; use `disable_streaming`
+	# to opt out, which we don't want).
+	crowdsec {
+		api_url {{ crowdsec_lapi_url }}
+		api_key {{ crowdsec_caddy_bouncer_key }}
+		ticker_interval 15s
+	}
+{% endif %}
+}
+
+# Wildcard TLS block — all *.{{ caddy_base_domain }} traffic
+*.{{ caddy_base_domain }} {
+	tls {
+		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+	}
+
+{% if crowdsec_caddy_bouncer_enabled | default(false) | bool %}
+	# Apply the bouncer to every route — IPs listed in the LAPI get 403.
+	route {
+		crowdsec
+	}
+{% endif %}
+
+{% for svc in caddy_services %}
+	@{{ svc.name }} host {{ svc.domain }}
+	handle @{{ svc.name }} {
+{% if svc.name in (forward_auth_services | default([])) %}
+		# Phase 2 — gated by oauth2-proxy. All traffic goes to the
+		# per-service oauth2-proxy container on the caddy-network.
+		# oauth2-proxy handles the Keycloak auth dance AND proxies to
+		# the real upstream ({{ svc.backend }}). Caddy's only job on
+		# this route is TLS termination and passing headers through.
+		# Revert with `make disable-forward-auth SERVICE={{ svc.name }}`.
+		reverse_proxy http://oauth2-proxy-{{ svc.name }}:4180 {
+			header_up Host {host}
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto https
+		}
+{% elif svc.backend.startswith('https://') %}
+		reverse_proxy {{ svc.backend }} {
+{% if svc.preserve_host | default(false) %}
+			# Pass the original Host header through. Needed for upstreams
+			# that pick a server block by SNI / Host (e.g. Security Onion's
+			# nginx, where the catch-all server block redirects to the
+			# canonical hostname — sending SNI=IP causes a redirect loop).
+			header_up Host {{ '{' }}host{{ '}' }}
+{% endif %}
+			transport http {
+				tls
+				tls_insecure_skip_verify
+{% if svc.tls_server_name is defined %}
+				tls_server_name {{ svc.tls_server_name }}
+{% endif %}
+			}
+		}
+{% else %}
+		reverse_proxy {{ svc.backend }}
+{% endif %}
+	}
+
+{% endfor %}
+	# Fallback for unknown subdomains
+	handle {
+		respond "Service not found" 404
+	}
+}

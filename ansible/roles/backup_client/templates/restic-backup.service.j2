@@ -1,0 +1,29 @@
+# Systemd service for Restic backup — {{ inventory_hostname }}
+# Managed by Ansible — do not edit manually
+[Unit]
+Description=Restic Backup — {{ backup_bucket }}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile={{ restic_env_file }}
+{% if backup_pre_hook %}
+# Application-consistent pre-hook (e.g. gitlab-backup create, pg_dump).
+# Dash prefix = fail-open: if this fails, Restic still runs so /etc/* config
+# with secrets is still snapshotted. A failure still exits non-zero into
+# journald, which Wazuh picks up as an alertable event.
+ExecStartPre=-{{ backup_pre_hook }}
+{% endif %}
+ExecStart={{ restic_bin }} backup --verbose{% for ex in backup_excludes %} --exclude={{ ex }}{% endfor %} {{ backup_paths | join(' ') }}
+ExecStartPost={{ restic_bin }} forget \
+  --keep-daily {{ backup_retention.keep_daily }} \
+  --keep-weekly {{ backup_retention.keep_weekly }} \
+  --keep-monthly {{ backup_retention.keep_monthly }} \
+  --prune
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=restic-backup
+
+[Install]
+WantedBy=multi-user.target

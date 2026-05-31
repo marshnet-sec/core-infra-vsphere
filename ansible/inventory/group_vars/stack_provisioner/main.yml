@@ -1,0 +1,178 @@
+---
+# group_vars/stack_provisioner/main.yml
+# Variables for the Core-Provisioner stack (stack_provisioner group).
+
+# ── Monitoring client ──────────────────────────────────────────────────────────
+monitoring_has_docker: true
+monitoring_wazuh_groups: "default,provisioner"
+monitoring_fim_extra_paths:
+  - /etc/caddy
+monitoring_log_extra_files:
+  - { format: "syslog", location: "/var/log/docker.log" }
+
+# ── Backup client ──────────────────────────────────────────────────────────────
+backup_bucket:        "stack-provisioner"
+backup_timer_offset:  "00"   # 01:00 daily
+backup_paths:
+  - /etc/caddy
+  - /root/.local/share/caddy
+  - /home/debian/projects
+
+provisioner_user:  debian
+provisioner_group: debian
+provisioner_home:  "/home/debian"
+provisioner_workspace: "/home/debian/projects"
+
+tfenv_root: "/opt/tfenv"
+
+install_docker: true
+install_govc:   true
+
+provisioner_packages:
+  - sshpass
+  - gnupg
+  - apt-transport-https
+  - ca-certificates
+  - rsync
+  - tmux
+  - tree
+  - dnsutils
+  - iputils-ping
+  - openssh-client
+  - make
+  - gcc
+  - libffi-dev
+  - libssl-dev
+
+ansible_pip_packages:
+  - "ansible-core=={{ ansible_install_version }}"
+  - ansible-lint
+
+# ── Caddy reverse proxy ──────────────────────────────────────────────────────
+install_caddy: true
+
+# ── CrowdSec agent — extra Caddy scenarios + access-log acquisition ─────────
+# Caddy is the single ingress for the homelab; brute-forcing any service
+# (Keycloak, GitLab, Nextcloud, *arr) shows up as 4xx-floods in caddy.log
+# and is what the bouncer ultimately enforces against.
+crowdsec_collections:
+  - crowdsecurity/linux
+  - crowdsecurity/sshd
+  - crowdsecurity/caddy
+  - crowdsecurity/base-http-scenarios
+  - crowdsecurity/http-cve
+
+crowdsec_acquis_extra:
+  - filenames:
+      - /opt/caddy/data/access.log
+    labels:
+      type: caddy
+  # gitlab-runner journald is already tailed by the agent's default
+  # acquisition; this entry adds a labelled file source if a future change
+  # writes a standalone log. Harmless if the file does not exist.
+  - filenames:
+      - /var/log/gitlab-runner.log
+    labels:
+      type: gitlab-runner
+
+caddy_services:
+  # TrueNAS Server
+  - name: truenas
+    domain: truenas.int.example.com
+    backend: "http://{{ truenas_ip }}"
+  # Backup Server — MinIO console
+  - name: minio
+    domain: minio.int.example.com
+    backend: "http://{{ backup_server_ip }}:9001"
+  # Monitoring Server
+  - name: grafana
+    domain: grafana.int.example.com
+    backend: "http://{{ monitoring_server_ip }}:3000"
+  - name: prometheus
+    domain: prometheus.int.example.com
+    backend: "http://{{ monitoring_server_ip }}:9090"
+  - name: alertmanager
+    domain: alertmanager.int.example.com
+    backend: "http://{{ monitoring_server_ip }}:9093"
+  - name: wazuh
+    domain: wazuh.int.example.com
+    backend: "https://{{ monitoring_server_ip }}:5601"
+  # Loki (centralised log API). Reverse-proxied so Grafana datasource and
+  # `logcli` can be reached from outside the VLAN. Loki has no built-in
+  # auth — gate this with oauth2-proxy if you expose it beyond the LAN.
+  - name: loki
+    domain: loki.int.example.com
+    backend: "http://{{ monitoring_server_ip }}:3100"
+  # CrowdSec LAPI (decisions API). Used by remote agents and bouncers.
+  # The bouncer key is required for any read access; the LAPI rejects
+  # unauthenticated requests with 403, so this is safe to expose on the LAN.
+  - name: crowdsec
+    domain: crowdsec.int.example.com
+    backend: "http://{{ monitoring_server_ip }}:8081"
+  # UniFi Server
+  - name: unifi
+    domain: unifi.int.example.com
+    backend: "https://{{ unifi_server_ip }}:11443"
+  # GitLab Server (self-hosted GitLab CE). Caddy terminates TLS; GitLab's
+  # bundled nginx listens on HTTP only. external_url in gitlab.rb MUST match
+  # this domain — it is baked into the Rails config at first reconfigure.
+  - name: gitlab
+    domain: gitlab.int.example.com
+    backend: "http://{{ gitlab_server_ip }}"
+  # Nextcloud Server — Caddy terminates TLS; nginx front-end listens on HTTP.
+  - name: nextcloud
+    domain: nextcloud.int.example.com
+    backend: "http://{{ nextcloud_server_ip }}"
+  # Keycloak Server (Identity Provider / SSO). KC_HOSTNAME in the Keycloak
+  # role MUST match this domain — if it doesn't, every OIDC redirect_uri is
+  # rejected by Keycloak with "Invalid parameter: redirect_uri".
+  - name: keycloak
+    domain: sso.int.example.com
+    backend: "http://{{ keycloak_server_ip }}:8180"
+  # Vault Server (Secrets backbone). Vault listens HTTP on the VLAN; Caddy
+  # terminates TLS. api_addr in vault.hcl MUST match this domain — an HA
+  # standby that 307-redirects clients to the internal IP would break TLS
+  # verification on every `vault` CLI client.
+  - name: vault
+    domain: vault.int.example.com
+    backend: "http://{{ vault_server_ip }}:8200"
+  # Vaultwarden Server (HUMAN password manager — distinct from HashiCorp
+  # Vault above). DOMAIN env in the role MUST match this — Vaultwarden
+  # bakes the configured DOMAIN into its login redirects on first boot,
+  # and a mismatch breaks SSO callback validation with Keycloak.
+  - name: vaultwarden
+    domain: vaultwarden.int.example.com
+    backend: "http://{{ vaultwarden_server_ip }}:8222"
+  # Security Onion SOC — manually provisioned (ISO install), see
+  # docs/runbooks/security-onion-server.md. SOC runs its own nginx on :443
+  # with a self-signed cert. SO's nginx selects its server block by SNI
+  # AND server_name; if Caddy forwards with SNI=IP, the catch-all block
+  # 307-redirects every request to the canonical FQDN — Caddy then proxies
+  # the redirect with SNI=IP again, infinite loop. Both `preserve_host`
+  # and `tls_server_name` are required to break this:
+  #   preserve_host=true     → Caddy sends `Host: securityonion.int…` upstream
+  #   tls_server_name=<FQDN> → Caddy sends SNI=<FQDN> in the upstream TLS handshake
+  - name: securityonion
+    domain: securityonion.int.example.com
+    backend: "https://{{ security_onion_server_ip }}"
+    preserve_host: true
+    tls_server_name: securityonion.int.example.com
+
+# ── GitLab Runner ─────────────────────────────────────────────────────────────
+# Default OFF on a fresh deploy. Greenfield order:
+#   1. make deploy-provisioner          # stand up Caddy + Docker + provisioner toolchain
+#   2. make deploy STACK=gitlab         # bring up GitLab CE
+#   3. In GitLab UI: Admin → CI/CD → Runners → New instance runner
+#        - tags: self-hosted, infra, vsphere
+#        - run_untagged=false, locked=false
+#      Copy the `glrt-…` auth token into secrets.env:
+#        GITLAB_RUNNER_AUTH_TOKEN=glrt-xxxxxxxxxxxx
+#   4. make ansible STACK=provisioner TAGS=gitlab_runner
+#      (the role is enabled implicitly when the auth token is non-empty)
+#
+# To run multiple runners, register additional ones manually with
+# `gitlab-runner register --config /etc/gitlab-runner/config-N.toml ...`
+# and add a matching systemd drop-in. The default config supports two
+# concurrent jobs already — most homelab pipelines won't need more.
+#
+# See docs/runbooks/gitlab-runner.md for full lifecycle.

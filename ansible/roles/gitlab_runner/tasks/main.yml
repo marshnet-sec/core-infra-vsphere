@@ -1,0 +1,181 @@
+---
+# roles/gitlab_runner/tasks/main.yml — Install + register a GitLab Runner.
+#
+# Runs as part of the provisioner.yml playbook (after the `provisioner` role
+# has installed Docker). Tagged so it can be targeted independently:
+#   make ansible STACK=provisioner TAGS=gitlab_runner
+#
+# Idempotency strategy:
+#   - apt install: stock module behaviour
+#   - register:    we read /etc/gitlab-runner/config.toml first; if the
+#                  current auth token is already present, we skip register.
+#   - config.toml: rendered fully from the template; gitlab-runner re-reads
+#                  it on SIGHUP via the systemd reload, but we restart on
+#                  changes for cleanliness.
+#
+# All work is wrapped in a tag block so a STACK=provisioner re-run that did
+# not touch this role still flushes through quickly.
+
+- name: GitLab Runner — install + register
+  become: yes
+  tags: [gitlab_runner]
+  block:
+
+    # ── Kill switch ────────────────────────────────────────────────────────
+    # Greenfield order: provisioner role brings up Caddy + Docker. GitLab
+    # stack comes up next. Only AFTER GitLab is reachable AND the operator
+    # has minted a runner auth token can this role do useful work. So we
+    # silently no-op when disabled, instead of failing the whole playbook.
+    - name: Skip if gitlab_runner_enabled is false (no auth token configured)
+      meta: end_play
+      when: not (gitlab_runner_enabled | bool)
+
+    - name: Validate gitlab_runner_auth_token is set
+      fail:
+        msg: |
+          gitlab_runner_enabled=true but GITLAB_RUNNER_AUTH_TOKEN is empty.
+
+          Mint a token in GitLab:
+            Admin → CI/CD → Runners → New instance runner
+              tags: self-hosted, infra, vsphere
+              run-untagged: false
+              locked: false
+
+          Then add to secrets.env:
+            GITLAB_RUNNER_AUTH_TOKEN=glrt-xxxxxxxxxxxxxxxx
+
+          And re-run:  make ansible STACK=provisioner TAGS=gitlab_runner
+      when: gitlab_runner_auth_token | length == 0
+
+    # ── APT repo + package install ─────────────────────────────────────────
+    - name: Add GitLab Runner package signing key
+      get_url:
+        url: "{{ gitlab_runner_apt_repo_key }}"
+        dest: "{{ gitlab_runner_apt_keyring }}"
+        mode: '0644'
+        force: no
+
+    - name: Add GitLab Runner apt repository
+      apt_repository:
+        repo: "deb [signed-by={{ gitlab_runner_apt_keyring }}] {{ gitlab_runner_apt_repo_url }}/debian {{ ansible_distribution_release }} main"
+        filename: gitlab-runner
+        state: present
+        update_cache: yes
+
+    - name: Install gitlab-runner ({{ gitlab_runner_version }})
+      apt:
+        name: "gitlab-runner={{ gitlab_runner_version }}"
+        state: present
+        allow_downgrade: yes
+
+    - name: Hold gitlab-runner at pinned version
+      dpkg_selections:
+        name: gitlab-runner
+        selection: hold
+
+    # ── Membership: gitlab-runner in `docker` group ────────────────────────
+    # The package's postinst creates the user but does not add it to docker.
+    # Without this, the executor cannot reach the host Docker socket and
+    # every job fails with "permission denied while trying to connect to
+    # the Docker daemon socket".
+    - name: Ensure gitlab-runner is in the docker group
+      user:
+        name: "{{ gitlab_runner_user }}"
+        groups: docker
+        append: yes
+      notify: Restart gitlab-runner
+
+    - name: Ensure cache and builds dirs exist
+      file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ gitlab_runner_user }}"
+        group: "{{ gitlab_runner_user }}"
+        mode: '0750'
+      loop:
+        - "{{ gitlab_runner_cache_dir }}"
+        - "{{ gitlab_runner_builds_dir }}"
+
+    # ── Registration (idempotent) ──────────────────────────────────────────
+    # gitlab-runner 16+ uses `register --token <auth-token>` (no separate
+    # registration token / URL pair anymore). We skip registration if the
+    # config already has a [[runners]] entry whose token starts with the
+    # current auth-token prefix — auth tokens are stable across re-runs.
+    - name: Check if config.toml already references this auth token
+      stat:
+        path: "{{ gitlab_runner_config_file }}"
+      register: gitlab_runner_config_stat
+
+    - name: Read existing config.toml (if any)
+      slurp:
+        src: "{{ gitlab_runner_config_file }}"
+      register: gitlab_runner_config_blob
+      when: gitlab_runner_config_stat.stat.exists
+      no_log: true
+
+    - name: Decide whether to register
+      set_fact:
+        # Re-register if config is missing OR doesn't already contain the
+        # auth token. Comparing the FIRST 12 chars is enough — auth tokens
+        # are 24 chars and the prefix is unique per-runner.
+        gitlab_runner_should_register: >-
+          {{
+            (not gitlab_runner_config_stat.stat.exists)
+            or (gitlab_runner_auth_token[:12] not in
+                (gitlab_runner_config_blob.content | default('') | b64decode))
+          }}
+
+    # gitlab-runner register `--non-interactive` writes to config.toml.
+    # We delete config.toml first if a stale token is present, so the new
+    # registration is clean (otherwise gitlab-runner appends a second
+    # [[runners]] block, leaving the old one orphaned in GitLab UI).
+    - name: Reset config.toml when a stale token is present (re-register)
+      file:
+        path: "{{ gitlab_runner_config_file }}"
+        state: absent
+      when:
+        - gitlab_runner_config_stat.stat.exists
+        - gitlab_runner_should_register | bool
+
+    - name: Register runner with GitLab
+      command: >
+        gitlab-runner register
+          --non-interactive
+          --url {{ gitlab_runner_coordinator_url }}
+          --token {{ gitlab_runner_auth_token }}
+          --executor docker
+          --description "{{ gitlab_runner_description }}"
+          --docker-image {{ gitlab_runner_default_image }}
+      when: gitlab_runner_should_register | bool
+      no_log: true
+      notify: Restart gitlab-runner
+
+    # ── Render canonical config.toml ───────────────────────────────────────
+    # `gitlab-runner register` writes a minimal config; we overwrite with
+    # our template to control concurrency, host mounts, network mode, etc.
+    # Auth token is read back from the just-written config OR from the
+    # secrets.env value, whichever exists. Template carries every runtime
+    # setting we care about.
+    - name: Render canonical config.toml
+      template:
+        src: config.toml.j2
+        dest: "{{ gitlab_runner_config_file }}"
+        owner: "{{ gitlab_runner_user }}"
+        group: "{{ gitlab_runner_user }}"
+        mode: '0600'
+      notify: Restart gitlab-runner
+
+    - name: Enable and start gitlab-runner
+      systemd:
+        name: gitlab-runner
+        state: started
+        enabled: yes
+        daemon_reload: yes
+
+    - name: Verify runner is reporting to GitLab
+      command: gitlab-runner verify
+      changed_when: false
+      register: gitlab_runner_verify
+      failed_when:
+        - gitlab_runner_verify.rc != 0
+        - "'is alive' not in (gitlab_runner_verify.stdout | default(''))"

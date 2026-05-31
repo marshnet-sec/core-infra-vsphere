@@ -1,0 +1,145 @@
+---
+# resize-root.yml — Grow /dev/sda1 to fill the disk on first configure.
+#
+# Why this exists:
+# The Packer template uses Debian's "atomic" preseed recipe, which produces
+# sda1=root and sda2/sda5=swap. Because swap sits AFTER root, neither
+# cloud-initramfs-growroot nor `growpart` alone can extend sda1 — they can
+# only grow into free space that is immediately adjacent. So when Terraform
+# clones the template and resizes the disk (e.g. 30 GB → 100 GB), the
+# root filesystem stays stuck at the template's original size.
+#
+# This task file fixes that by:
+#   1. Detecting whether sda1 already fills the disk (short-circuit if so).
+#   2. swapoff -a, deleting every non-root partition (swap + extended).
+#   3. growpart /dev/sda 1 → resize2fs to extend root to the full disk.
+#   4. Dropping the old swap partition entry from /etc/fstab.
+#   5. Creating a 2 G /swapfile and enabling it as the replacement swap.
+#
+# Idempotent: running against an already-resized VM short-circuits at step 1
+# and leaves the system untouched. Safe to re-run, and safe to run on the
+# next disk-grow (100 G → 200 G) — the same sequence extends sda1 again
+# (with no partitions left to delete) and /swapfile creation no-ops.
+#
+# Requires: growpart (from cloud-guest-utils, already installed by
+# packer/modules/debian*/scripts/base-setup.sh), sfdisk (util-linux), and
+# parted (installed by the task below).
+
+- name: "resize-root | Ensure parted is installed"
+  # Provides `parted` (partition inspection) and `partprobe` (kernel
+  # partition-table reload that uses BLKPG ioctls and so tolerates a
+  # mounted root filesystem). The packer image doesn't ship these.
+  apt:
+    name: parted
+    state: present
+    update_cache: yes
+    cache_valid_time: 3600
+
+- name: "resize-root | Measure free space after /dev/sda1"
+  # parted machine-readable output, unit=bytes. Line 2 is the disk header
+  # (":size:..."), and the /^1:/ line is the sda1 partition row whose $3 is
+  # the partition end offset. If the partition ends within 10 MiB of the
+  # disk end, we consider the disk already fully used and skip everything.
+  shell: |
+    set -euo pipefail
+    DISK_END=$(parted -sm /dev/sda unit B print 2>/dev/null | awk -F: 'NR==2 {gsub(/B/,"",$2); print $2+0}')
+    SDA1_END=$(parted -sm /dev/sda unit B print 2>/dev/null | awk -F: '/^1:/ {gsub(/B/,"",$3); print $3+0}')
+    if [ "$(( DISK_END - SDA1_END ))" -lt 10485760 ]; then
+      echo "filled"
+    else
+      echo "grow"
+    fi
+  register: resize_check
+  changed_when: false
+  check_mode: no
+
+- name: "resize-root | Skip notice"
+  debug:
+    msg: "/dev/sda1 already fills the disk — nothing to do."
+  when: resize_check.stdout == "filled"
+
+# -------- everything below only runs when we actually need to grow --------
+
+- name: "resize-root | Disable all swap (partition or file)"
+  command: swapoff -a
+  when: resize_check.stdout == "grow"
+  changed_when: true
+
+- name: "resize-root | List non-root partitions on /dev/sda"
+  # Everything except sda1 must go: swap partition(s) and — on BIOS/MSDOS
+  # layouts where swap is logical — the enclosing extended partition.
+  # Sorted numerically descending so sfdisk deletes logical partitions
+  # before their extended container.
+  # NOTE: `-l` (list format) is required — without it lsblk draws the
+  # device tree with ├─ / └─ glyphs in the NAME column, which breaks the
+  # awk prefix-strip and produces garbage tokens like "├─sda5".
+  shell: |
+    lsblk -nl -o NAME /dev/sda \
+      | awk 'NR>1 && $1 != "sda1" {sub(/^sda/,""); print}' \
+      | sort -rn
+  register: non_root_parts
+  changed_when: false
+  when: resize_check.stdout == "grow"
+
+- name: "resize-root | Delete non-root partitions (swap + extended)"
+  command: "sfdisk --delete /dev/sda {{ item }}"
+  loop: "{{ non_root_parts.stdout_lines | default([]) }}"
+  when:
+    - resize_check.stdout == "grow"
+    - non_root_parts.stdout_lines | default([]) | length > 0
+
+- name: "resize-root | Reload kernel partition table"
+  command: partprobe /dev/sda
+  when: resize_check.stdout == "grow"
+  changed_when: false
+
+- name: "resize-root | Grow /dev/sda1 into free space"
+  command: growpart /dev/sda 1
+  register: growpart_result
+  # rc=0 → grew, rc=1 → "nothing to do" (already at max). Both are fine.
+  failed_when: growpart_result.rc not in [0, 1]
+  changed_when: growpart_result.rc == 0
+  when: resize_check.stdout == "grow"
+
+- name: "resize-root | Resize ext4 filesystem on /dev/sda1"
+  community.general.filesystem:
+    fstype: ext4
+    dev: /dev/sda1
+    resizefs: yes
+  when: resize_check.stdout == "grow"
+
+- name: "resize-root | Remove stale swap partition entry from /etc/fstab"
+  # Matches any pre-existing swap line (either UUID= or /dev/sdaN) but does
+  # NOT match /swapfile (which has "/swapfile" as the first field).
+  lineinfile:
+    path: /etc/fstab
+    regexp: '^\s*(UUID=\S+|/dev/\S+)\s+\S*\s+swap\s'
+    state: absent
+  when: resize_check.stdout == "grow"
+
+- name: "resize-root | Create 2 G /swapfile"
+  shell: |
+    set -euo pipefail
+    fallocate -l 2G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=2048 status=none
+    chmod 600 /swapfile
+    mkswap /swapfile
+  args:
+    creates: /swapfile
+  when: resize_check.stdout == "grow"
+
+- name: "resize-root | Enable /swapfile"
+  shell: |
+    if ! swapon --show=NAME --noheadings | grep -qx /swapfile; then
+      swapon /swapfile
+      echo activated
+    fi
+  register: swapon_result
+  changed_when: "'activated' in swapon_result.stdout"
+  when: resize_check.stdout == "grow"
+
+- name: "resize-root | Persist /swapfile in /etc/fstab"
+  lineinfile:
+    path: /etc/fstab
+    line: "/swapfile none swap sw 0 0"
+    state: present
+  when: resize_check.stdout == "grow"

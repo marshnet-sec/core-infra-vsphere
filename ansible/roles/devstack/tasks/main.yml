@@ -1,0 +1,62 @@
+# roles/devstack/tasks/main.yml
+---
+# Base setup (Python, system packages)
+- name: Include Python and base package setup
+  include_tasks: python.yml
+
+# C/C++ Development
+- name: Include C/C++ development setup
+  include_tasks: cpp.yml
+
+# Shell development tools
+- name: Include shell and general dev tools setup
+  include_tasks: shell_dev.yml
+
+# Infrastructure tools (kept from provisioner)
+- name: Include tfenv and Terraform setup
+  include_tasks: terraform.yml
+
+- name: Include Packer setup
+  include_tasks: packer.yml
+
+- name: Include Ansible setup
+  include_tasks: ansible.yml
+
+- name: Include Docker setup
+  include_tasks: docker.yml
+  when: install_docker | bool
+
+- name: Include govc setup
+  include_tasks: govc.yml
+  when: install_govc | bool
+
+# Additional languages
+- name: Include Go setup
+  include_tasks: golang.yml
+  when: install_go | bool
+
+- name: Include Rust setup
+  include_tasks: rust.yml
+  when: install_rust | bool
+
+- name: Include Node.js setup
+  include_tasks: node.yml
+  when: install_node | bool
+
+# Kubernetes tooling
+- name: Include kubectl and Helm setup
+  include_tasks: kubectl.yml
+  when: install_kubectl | bool
+
+# Editor
+- name: Include Neovim setup
+  include_tasks: neovim.yml
+  when: install_neovim | bool
+
+# SecDevOps
+- name: Include SecDevOps tools setup
+  include_tasks: secdevops.yml
+
+# Workspace (always last - sets up profile with all paths)
+- name: Include workspace and SSH setup
+  include_tasks: workspace.yml

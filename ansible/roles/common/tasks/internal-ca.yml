@@ -1,0 +1,75 @@
+# roles/common/tasks/internal-ca.yml
+# Tagged 'internal_ca'. Pulls Vault PKI's root certificate and installs it
+# into the system trust store on every managed VM.
+#
+# Brownfield-safe: every task uses a `when:` guard rather than `meta:
+# end_play`. A previous version of this file used `end_play` for early-
+# exit on a sealed/missing-PKI Vault — that terminated the ENTIRE play,
+# silently skipping every subsequent role (vaultwarden, monitoring_client,
+# crowdsec_agent, backup_client, etc.). On a day-0 estate where Vault PKI
+# isn't bootstrapped yet, that broke every fresh deploy. Don't reintroduce.
+#
+# Bootstrap path: HTTP direct to Vault on the internal VLAN (port 8200).
+# Deliberately NOT via the Caddy URL (https://vault.int.example.com/...),
+# because that path depends on:
+#   - DNS resolution of vault.int.example.com (OPNsense host override —
+#     a manual setup step that may not be done on day 0)
+#   - Caddy already up (provisioner stack deployed)
+#   - Let's Encrypt chain in the system trust store (apt-installed, but
+#     timing matters on a fresh template)
+# Fetching a PUBLIC root certificate over plain HTTP from the LAN is
+# fine — the data is designed to be distributed openly, and we don't
+# trust the response any further than "if it parses as a PEM, ship it
+# to ca-certificates and let `update-ca-certificates` validate format".
+#
+# Idempotent: copy is content-addressed, and update-ca-certificates only
+# runs when the on-disk cert actually changed.
+---
+- name: Probe Vault PKI root endpoint
+  uri:
+    url: "{{ internal_ca_root_url }}"
+    status_code: 200
+    timeout: 5
+    return_content: yes
+    # validate_certs is meaningless on http://; matters only if the
+    # operator overrides internal_ca_root_url to an https:// endpoint.
+    validate_certs: "{{ internal_ca_root_url is match('^https://') }}"
+  register: _internal_ca_probe
+  failed_when: false
+  changed_when: false
+
+# Skip the install when the probe didn't succeed OR the body doesn't
+# look like a PEM cert. Both conditions silently no-op so a fresh estate
+# (Vault not deployed yet, or PKI not bootstrapped) doesn't fail this
+# task — the operator just runs `make ansible STACK=all TAGS=internal_ca`
+# again after `make vault-pki-bootstrap`.
+- name: Install Vault PKI root and refresh trust store
+  when:
+    - _internal_ca_probe.status | default(0) == 200
+    - "'BEGIN CERTIFICATE' in (_internal_ca_probe.content | default(''))"
+  block:
+    - name: Install Vault PKI root into system trust store
+      copy:
+        content: "{{ _internal_ca_probe.content }}"
+        dest: /usr/local/share/ca-certificates/homelab-internal-root.crt
+        mode: '0644'
+        owner: root
+        group: root
+      become: yes
+      register: _internal_ca_installed
+
+    - name: Refresh ca-certificates (only when root cert changed)
+      command: update-ca-certificates
+      become: yes
+      when: _internal_ca_installed is changed
+      changed_when: true
+
+- name: Note when Vault PKI is unreachable (informational; not an error)
+  debug:
+    msg: >-
+      Vault PKI not reachable at {{ internal_ca_root_url }} (status:
+      {{ _internal_ca_probe.status | default('connection failed') }}).
+      Skipping internal CA trust install — re-run after
+      `make vault-pki-bootstrap`.
+  when:
+    - _internal_ca_probe.status | default(0) != 200 or 'BEGIN CERTIFICATE' not in (_internal_ca_probe.content | default(''))

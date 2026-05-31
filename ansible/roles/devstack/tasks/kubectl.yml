@@ -1,0 +1,103 @@
+# roles/devstack/tasks/kubectl.yml
+# Installs kubectl and Helm for Kubernetes management
+---
+- name: Check if kubectl is already installed
+  command: kubectl version --client
+  register: kubectl_check
+  changed_when: false
+  failed_when: false
+
+- name: Remove stale Kubernetes GPG keyring
+  file:
+    path: /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+    state: absent
+  become: yes
+  when: kubectl_check.rc != 0
+
+- name: Download kubectl GPG key
+  shell: curl -fsSL https://pkgs.k8s.io/core:/stable:/v1.32/deb/Release.key | gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+  become: yes
+  when: kubectl_check.rc != 0
+
+- name: Set permissions on Kubernetes keyring
+  file:
+    path: /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+    mode: '0644'
+  become: yes
+  when: kubectl_check.rc != 0
+
+- name: Remove stale Kubernetes v1.31 APT repository
+  apt_repository:
+    repo: "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.31/deb/ /"
+    state: absent
+    filename: kubernetes
+  become: yes
+  failed_when: false
+
+- name: Add Kubernetes APT repository
+  apt_repository:
+    repo: "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.32/deb/ /"
+    state: present
+    filename: kubernetes
+  become: yes
+  when: kubectl_check.rc != 0
+
+- name: Install kubectl
+  apt:
+    name: kubectl
+    state: present
+    update_cache: yes
+  become: yes
+  when: kubectl_check.rc != 0
+
+- name: Verify kubectl installation
+  command: kubectl version --client --short
+  register: kubectl_version_check
+  changed_when: false
+  failed_when: false
+
+- name: Display kubectl version
+  debug:
+    msg: "{{ kubectl_version_check.stdout | default('kubectl installed') }}"
+
+# Helm
+- name: Check if Helm is already installed
+  command: helm version --short
+  register: helm_check
+  changed_when: false
+  failed_when: false
+  when: install_helm | bool
+
+- name: Download Helm install script
+  shell: "curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 -o /tmp/get-helm.sh && chmod 755 /tmp/get-helm.sh"
+  args:
+    creates: /tmp/get-helm.sh
+  become: yes
+  when:
+    - install_helm | bool
+    - helm_check.rc != 0
+
+- name: Install Helm
+  command: /tmp/get-helm.sh
+  become: yes
+  when:
+    - install_helm | bool
+    - helm_check.rc != 0
+
+- name: Clean up Helm installer
+  file:
+    path: /tmp/get-helm.sh
+    state: absent
+  become: yes
+
+- name: Verify Helm installation
+  command: helm version --short
+  register: helm_version_check
+  changed_when: false
+  failed_when: false
+  when: install_helm | bool
+
+- name: Display Helm version
+  debug:
+    msg: "{{ helm_version_check.stdout | default('Helm installed') }}"
+  when: install_helm | bool

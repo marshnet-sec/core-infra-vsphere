@@ -1,0 +1,138 @@
+---
+# roles/monitoring_client/tasks/promtail.yml — Install and configure Promtail
+#
+# Native binary install (mirrors node_exporter). Promtail tails systemd-journald,
+# /var/log/*, and Docker container logs and pushes them to Loki on the
+# Monitoring-Server. Service runs as a non-root system user with read-only
+# access to log paths via supplementary groups (`adm` for /var/log,
+# `systemd-journal` for journald).
+
+- name: Check if Promtail is installed at correct version
+  shell: "{{ promtail_bin }} --version 2>&1 | grep -q '{{ promtail_version }}'"
+  register: promtail_version_check
+  changed_when: false
+  ignore_errors: true
+
+- name: Create Promtail system group
+  group:
+    name: "{{ promtail_group }}"
+    system: yes
+    state: present
+  become: yes
+
+- name: Create Promtail system user
+  # Group memberships:
+  #   adm              → read /var/log/* (auth.log, syslog, ufw.log, dpkg.log)
+  #   systemd-journal  → read journald via the journald reader API
+  #   docker (if any)  → read /var/lib/docker/containers/*/*-json.log
+  user:
+    name: "{{ promtail_user }}"
+    group: "{{ promtail_group }}"
+    groups: "{{ ['adm', 'systemd-journal'] + (['docker'] if monitoring_has_docker | bool else []) }}"
+    append: yes
+    shell: /usr/sbin/nologin
+    system: yes
+    create_home: no
+    state: present
+  become: yes
+
+- name: Create Promtail config and data directories
+  file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ promtail_user }}"
+    group: "{{ promtail_group }}"
+    mode: '0755'
+  loop:
+    - "{{ promtail_config_dir }}"
+    - "{{ promtail_data_dir }}"
+  become: yes
+
+- name: Download Promtail binary
+  # GitHub's release CDN occasionally returns 502/503 for valid asset URLs.
+  # Retry a handful of times before giving up.
+  get_url:
+    url: "https://github.com/grafana/loki/releases/download/v{{ promtail_version }}/promtail-linux-amd64.zip"
+    dest: "/tmp/promtail-{{ promtail_version }}.zip"
+    mode: '0644'
+    timeout: 60
+  register: promtail_download
+  retries: 5
+  delay: 10
+  until: promtail_download is success
+  when: promtail_version_check.rc != 0
+
+- name: Extract Promtail binary
+  unarchive:
+    src: "/tmp/promtail-{{ promtail_version }}.zip"
+    dest: /tmp
+    remote_src: yes
+  when: promtail_version_check.rc != 0
+
+- name: Install Promtail binary
+  copy:
+    src: "/tmp/promtail-linux-amd64"
+    dest: "{{ promtail_bin }}"
+    owner: root
+    group: root
+    mode: '0755'
+    remote_src: yes
+  become: yes
+  when: promtail_version_check.rc != 0
+  notify: Restart Promtail
+
+- name: Clean up Promtail download
+  file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "/tmp/promtail-{{ promtail_version }}.zip"
+    - "/tmp/promtail-linux-amd64"
+  when: promtail_version_check.rc != 0
+
+- name: Template Promtail configuration
+  template:
+    src: promtail-config.yml.j2
+    dest: "{{ promtail_config_dir }}/config.yml"
+    owner: "{{ promtail_user }}"
+    group: "{{ promtail_group }}"
+    mode: '0640'
+  become: yes
+  notify: Restart Promtail
+
+- name: Template Promtail systemd service
+  template:
+    src: promtail.service.j2
+    dest: /etc/systemd/system/promtail.service
+    mode: '0644'
+  become: yes
+  notify:
+    - Reload systemd
+    - Restart Promtail
+
+- name: Allow Promtail self-scrape from monitoring server (TCP {{ promtail_port }})
+  community.general.ufw:
+    rule: allow
+    port: "{{ promtail_port }}"
+    proto: tcp
+    src: "{{ monitoring_server_ip }}"
+    comment: "Promtail (Prometheus scrape)"
+  become: yes
+
+- name: Allow Promtail scrape from Docker bridge (monitoring self-scrape)
+  community.general.ufw:
+    rule: allow
+    port: "{{ promtail_port }}"
+    proto: tcp
+    src: "172.16.0.0/12"
+    comment: "Promtail (Docker bridge self-scrape)"
+  become: yes
+  when: "'stack_monitoring' in groups and inventory_hostname in groups['stack_monitoring']"
+
+- name: Enable and start Promtail
+  systemd:
+    name: promtail
+    state: started
+    enabled: yes
+    daemon_reload: yes
+  become: yes

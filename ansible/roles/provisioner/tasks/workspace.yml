@@ -1,0 +1,55 @@
+# roles/provisioner/tasks/workspace.yml
+# Sets up the provisioner workspace, SSH config, and shell environment
+---
+- name: Create project workspace directory
+  file:
+    path: "{{ provisioner_workspace }}"
+    state: directory
+    owner: "{{ provisioner_user }}"
+    group: "{{ provisioner_group }}"
+    mode: '0755'
+  become: yes
+
+- name: Create SSH directory
+  file:
+    path: "{{ provisioner_home }}/.ssh"
+    state: directory
+    owner: "{{ provisioner_user }}"
+    group: "{{ provisioner_group }}"
+    mode: '0700'
+  become: yes
+
+- name: Deploy SSH config for provisioner
+  template:
+    src: ssh_config.j2
+    dest: "{{ provisioner_home }}/.ssh/config"
+    owner: "{{ provisioner_user }}"
+    group: "{{ provisioner_group }}"
+    mode: '0600'
+  become: yes
+
+- name: Deploy provisioner shell profile additions
+  template:
+    src: provisioner_profile.j2
+    dest: "{{ provisioner_home }}/.provisioner_profile"
+    owner: "{{ provisioner_user }}"
+    group: "{{ provisioner_group }}"
+    mode: '0644'
+  become: yes
+
+- name: Source provisioner profile from bashrc
+  lineinfile:
+    path: "{{ provisioner_home }}/.bashrc"
+    line: '[ -f ~/.provisioner_profile ] && source ~/.provisioner_profile'
+    state: present
+    create: yes
+  become: yes
+  become_user: "{{ provisioner_user }}"
+
+- name: Set TFENV_ROOT in environment
+  lineinfile:
+    path: /etc/environment
+    line: 'TFENV_ROOT={{ tfenv_root }}'
+    state: present
+    create: yes
+  become: yes

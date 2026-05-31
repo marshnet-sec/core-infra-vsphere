@@ -1,0 +1,39 @@
+---
+# group_vars/stack_nextcloud/main.yml
+# Variables for the Nextcloud-Server stack (stack_nextcloud group).
+
+# ── Monitoring client ──────────────────────────────────────────────────────────
+monitoring_has_docker: true
+monitoring_wazuh_groups: "default,nextcloud"
+monitoring_fim_extra_paths:
+  - /opt/nextcloud/config
+  - /opt/nextcloud/nginx
+monitoring_log_extra_files:
+  - { format: "syslog", location: "/var/log/docker.log" }
+
+# ── Backup client ──────────────────────────────────────────────────────────────
+# User data lives on the NFS share and is covered by TrueNAS snapshot/replication,
+# so Restic only needs to protect:
+#   - Postgres data dir (consistent dump taken by pre-hook)
+#   - Nextcloud config + custom_apps + themes (application state)
+# The NFS data dir is excluded here to avoid duplicating the TrueNAS snapshots.
+backup_bucket:       "stack-nextcloud"
+backup_timer_offset: "40"   # 01:40 daily
+backup_paths:
+  - /opt/nextcloud/config
+  - /opt/nextcloud/custom_apps
+  - /opt/nextcloud/themes
+  - /opt/nextcloud/nginx
+  - /opt/nextcloud/db-dump
+
+# Pre-hook: dump Postgres to a file so Restic captures a consistent DB backup.
+# Reason: snapshotting /var/lib/postgresql/data while the cluster is live is
+# not crash-consistent and cannot be restored safely.
+backup_pre_hook: >-
+  /bin/sh -c 'mkdir -p /opt/nextcloud/db-dump &&
+  docker exec nextcloud-db pg_dump -U nextcloud -d nextcloud
+  > /opt/nextcloud/db-dump/nextcloud.sql'
+
+backup_excludes:
+  - /opt/nextcloud/db
+  - /var/nextcloud

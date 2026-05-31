@@ -1,0 +1,28 @@
+---
+# group_vars/stack_unifi/main.yml
+# Variables for the UniFi-Server stack (stack_unifi group).
+
+# ── Monitoring client ──────────────────────────────────────────────────────────
+monitoring_has_docker: false
+monitoring_wazuh_groups: "default,unifi"
+monitoring_fim_extra_paths:
+  - /etc/systemd/system/uosserver.service
+  - /var/lib/uosserver
+monitoring_log_extra_files:
+  - { format: "syslog", location: "/var/log/syslog" }
+
+# ── Backup client ──────────────────────────────────────────────────────────────
+# UniFi OS Server runs as a dedicated `uosserver` user with rootless podman,
+# so all controller state lives under /home/uosserver (container volumes +
+# runtime data) and /var/lib/uosserver (installer + service data).
+backup_bucket:        "stack-unifi"
+backup_timer_offset:  "10"   # 01:10 daily
+backup_paths:
+  - /var/lib/uosserver
+  - /home/uosserver
+
+# ── UniFi OS Server ────────────────────────────────────────────────────────────
+# unifi_os_server_version / unifi_os_server_url are pulled from versions.env
+# via the role defaults (lookup('env', ...)) — override here only if you need a
+# stack-local pin.
+unifi_web_port: 11443

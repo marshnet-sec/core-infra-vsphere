@@ -1,0 +1,16 @@
+---
+# roles/backup_server/tasks/firewall.yml
+
+- name: Allow backup server ports through UFW
+  ufw:
+    rule: allow
+    port: "{{ item.port }}"
+    proto: "{{ item.proto }}"
+    comment: "{{ item.comment }}"
+  loop: "{{ backup_server_firewall_ports }}"
+  become: yes
+
+- name: Reload UFW
+  ufw:
+    state: reloaded
+  become: yes

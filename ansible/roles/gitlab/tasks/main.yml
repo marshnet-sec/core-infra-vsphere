@@ -1,0 +1,13 @@
+# roles/gitlab/tasks/main.yml
+---
+# `tags: [always]` here is load-bearing for `make enable-sso STACK=gitlab`:
+# include_tasks is dynamic, so --tags oidc evaluates the tag on the include
+# line itself. Without `always`, the include is skipped and the oidc-tagged
+# gitlab.rb template task inside never gets a chance to run.
+- name: Install GitLab CE (Omnibus)
+  include_tasks: install.yml
+  tags: [always]
+
+- name: Configure firewall for GitLab
+  include_tasks: firewall.yml
+  tags: [always]

@@ -1,0 +1,125 @@
+### Debian 13 (Trixie) Preseed Configuration
+### Fully automated installation - no prompts
+
+### Debconf settings - MUST be first
+d-i debconf/frontend select noninteractive
+d-i debconf/priority select critical
+debconf debconf/frontend select Noninteractive
+
+### Localization - set early to prevent prompts
+d-i debian-installer/locale string en_GB.UTF-8
+d-i debian-installer/language string en
+d-i debian-installer/country string GB
+d-i localechooser/supported-locales multiselect en_GB.UTF-8
+
+### Keyboard configuration
+d-i keyboard-configuration/xkb-keymap select gb
+d-i keyboard-configuration/layoutcode string gb
+d-i keyboard-configuration/variantcode string
+d-i console-setup/ask_detect boolean false
+d-i console-setup/layoutcode string gb
+
+### Network configuration - critical for automation
+d-i netcfg/choose_interface select auto
+d-i netcfg/get_hostname string debian-template
+d-i netcfg/get_domain string local
+d-i netcfg/hostname string debian-template
+d-i netcfg/wireless_wep string
+d-i netcfg/dhcp_timeout string 60
+# If DHCP fails, retry rather than fall back to manual (empty manual = no IP = Packer timeout)
+d-i netcfg/dhcp_failed note
+d-i netcfg/dhcp_options select Retry network autoconfiguration
+
+### Mirror settings - Debian 13 Trixie
+d-i mirror/country string manual
+d-i mirror/http/hostname string deb.debian.org
+d-i mirror/http/directory string /debian
+d-i mirror/http/proxy string
+d-i mirror/suite string trixie
+d-i mirror/udeb/suite string trixie
+
+### Account setup
+d-i passwd/root-login boolean false
+d-i passwd/make-user boolean true
+d-i passwd/user-fullname string Debian User
+d-i passwd/username string debian
+d-i passwd/user-password-crypted password TEMPLATE_PASSWORD_HASH
+d-i user-setup/allow-password-weak boolean true
+d-i user-setup/encrypt-home boolean false
+
+### Clock and time zone setup
+d-i clock-setup/utc boolean true
+d-i time/zone string UTC
+d-i clock-setup/ntp boolean true
+d-i clock-setup/ntp-server string pool.ntp.org
+
+### Partitioning - fully automated
+d-i partman-auto/method string regular
+d-i partman-auto/disk string /dev/sda
+d-i partman-lvm/device_remove_lvm boolean true
+d-i partman-md/device_remove_md boolean true
+d-i partman-lvm/confirm boolean true
+d-i partman-lvm/confirm_nooverwrite boolean true
+d-i partman-auto/choose_recipe select atomic
+d-i partman-partitioning/confirm_write_new_label boolean true
+d-i partman/choose_partition select finish
+d-i partman/confirm boolean true
+d-i partman/confirm_nooverwrite boolean true
+d-i partman-md/confirm boolean true
+d-i partman-basicfilesystems/no_swap boolean false
+
+### Base system installation
+d-i base-installer/install-recommends boolean true
+d-i base-installer/kernel/image string linux-image-amd64
+
+### Apt setup - Trixie specific
+# Disable CD-ROM as apt source
+d-i apt-setup/cdrom/set-first boolean false
+d-i apt-setup/cdrom/set-next boolean false
+d-i apt-setup/cdrom/set-failed boolean false
+d-i apt-setup/disable-cdrom-entries boolean true
+# For Trixie (testing), security repo may not be fully available
+# Disable services that might cause prompts
+d-i apt-setup/services-select multiselect updates
+d-i apt-setup/use_mirror boolean true
+d-i apt-setup/non-free-firmware boolean true
+d-i apt-setup/non-free boolean true
+d-i apt-setup/contrib boolean true
+# Skip security repository for Trixie (testing)
+d-i apt-setup/security_host string
+d-i apt-setup/security_path string
+
+### Package selection
+tasksel tasksel/first multiselect standard, ssh-server
+d-i pkgsel/include string openssh-server sudo curl wget open-vm-tools python3
+d-i pkgsel/upgrade select full-upgrade
+d-i pkgsel/update-policy select unattended-upgrades
+popularity-contest popularity-contest/participate boolean false
+
+### Boot loader installation - prevent prompts
+d-i grub-installer/only_debian boolean true
+d-i grub-installer/with_other_os boolean true
+d-i grub-installer/bootdev string /dev/sda
+d-i grub-installer/choose_bootdev select /dev/sda
+
+### Finishing up the installation
+d-i finish-install/reboot_in_progress note
+d-i finish-install/keep-consoles boolean false
+d-i cdrom-detect/eject boolean true
+d-i debian-installer/exit/halt boolean false
+d-i debian-installer/exit/poweroff boolean false
+
+### Avoid prompts for firmware
+d-i hw-detect/load_firmware boolean true
+
+### Late commands - executed in target system
+d-i preseed/late_command string \
+    in-target sh -c 'echo "debconf debconf/frontend select Noninteractive" | debconf-set-selections'; \
+    in-target sh -c 'echo "DEBIAN_FRONTEND=noninteractive" >> /etc/environment'; \
+    in-target sh -c 'echo "DEBCONF_NONINTERACTIVE_SEEN=true" >> /etc/environment'; \
+    in-target sed -i 's/^#PermitRootLogin.*$/PermitRootLogin no/' /etc/ssh/sshd_config; \
+    in-target sed -i 's/^#PubkeyAuthentication.*$/PubkeyAuthentication yes/' /etc/ssh/sshd_config; \
+    in-target sed -i 's/^#PasswordAuthentication.*$/PasswordAuthentication yes/' /etc/ssh/sshd_config; \
+    in-target sh -c 'echo "debian ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/debian'; \
+    in-target chmod 440 /etc/sudoers.d/debian; \
+    in-target systemctl enable ssh

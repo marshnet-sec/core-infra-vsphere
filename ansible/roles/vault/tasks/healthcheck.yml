@@ -1,0 +1,42 @@
+# roles/vault/tasks/healthcheck.yml
+# Vault's /v1/sys/health returns:
+#   200 — initialized, unsealed, active
+#   429 — initialized, unsealed, performance standby (HA, n/a here)
+#   472 — initialized, unsealed, DR secondary (n/a)
+#   501 — NOT initialized                 (first deploy: expected)
+#   503 — initialized, SEALED             (post-init/pre-unseal: expected)
+# Treat any of those as "Vault is reachable" — sealed/uninitialised states
+# are operator-resolved, not playbook failures.
+---
+- name: Wait for Vault to be reachable
+  uri:
+    url: "http://127.0.0.1:{{ vault_http_port }}/v1/sys/health?standbyok=true&sealedcode=200&uninitcode=200"
+    return_content: no
+    status_code: 200
+  register: vault_health
+  retries: 60
+  delay: 5
+  until: vault_health.status == 200
+  become: yes
+
+- name: Read Vault seal status
+  uri:
+    url: "http://127.0.0.1:{{ vault_http_port }}/v1/sys/seal-status"
+    return_content: yes
+    status_code: 200
+  register: vault_seal_status
+  become: yes
+
+- name: Report Vault state
+  debug:
+    msg:
+      - "Initialized: {{ vault_seal_status.json.initialized }}"
+      - "Sealed:      {{ vault_seal_status.json.sealed }}"
+      - "Version:     {{ vault_seal_status.json.version }}"
+      - "{% if not vault_seal_status.json.initialized %}NEXT STEP: ssh in and run `vault operator init` (see docs/runbooks/vault-server.md){% elif vault_seal_status.json.sealed %}NEXT STEP: unseal Vault — either start vault-unseal.service if /etc/vault.d/unseal.keys is populated, or run `vault operator unseal` interactively{% else %}Vault is unsealed and ready.{% endif %}"
+
+# Stash whether Vault is unsealed so bootstrap.yml/oidc.yml can skip
+# themselves cleanly on a sealed instance instead of failing mid-task.
+- name: Set vault_is_ready fact
+  set_fact:
+    vault_is_ready: "{{ vault_seal_status.json.initialized and not vault_seal_status.json.sealed }}"

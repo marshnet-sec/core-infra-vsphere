@@ -1,0 +1,22 @@
+# roles/nextcloud/tasks/maintenance.yml
+# One-shot occ housekeeping that Nextcloud's setup check nags about but does
+# not run automatically on upgrade. Idempotent: both commands are no-ops once
+# the indices/migrations are in place.
+---
+- name: Add missing optional database indices
+  command: >
+    docker exec -u www-data nextcloud-app
+    php /var/www/html/occ db:add-missing-indices --no-interaction
+  register: occ_indices
+  changed_when: "'added' in occ_indices.stdout.lower() or 'adding' in occ_indices.stdout.lower()"
+  become: yes
+
+# `--include-expensive` is what triggers the mimetype repair step (and a few
+# other one-time fixers). Safe to re-run; finished migrations are skipped.
+- name: Run expensive maintenance repair (mimetype migrations)
+  command: >
+    docker exec -u www-data nextcloud-app
+    php /var/www/html/occ maintenance:repair --include-expensive --no-interaction
+  register: occ_repair
+  changed_when: "'repaired' in occ_repair.stdout.lower() or 'migrating' in occ_repair.stdout.lower()"
+  become: yes

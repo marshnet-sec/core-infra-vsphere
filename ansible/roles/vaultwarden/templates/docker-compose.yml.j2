@@ -1,0 +1,29 @@
+# Managed by Ansible — do not edit manually.
+# Vaultwarden — Bitwarden-compatible password manager.
+# TLS terminates at Caddy on the Provisioner; this listener is HTTP-only
+# on the internal VLAN. SQLite storage by design (single-user homelab —
+# Postgres is overkill and adds a moving part).
+
+services:
+  vaultwarden:
+    image: {{ vaultwarden_image }}
+    container_name: vaultwarden
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - {{ vaultwarden_data_dir }}:/data
+    ports:
+      - "{{ vaultwarden_http_port }}:80"
+    networks:
+      - vaultwarden
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:80/alive >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+
+networks:
+  vaultwarden:
+    name: {{ docker_network_name }}
+    driver: bridge

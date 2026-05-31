@@ -1,0 +1,34 @@
+---
+# roles/backup_client/tasks/install.yml
+# Downloads and installs the Restic backup binary.
+
+- name: Check if restic is already installed at correct version
+  shell: "{{ restic_bin }} version 2>/dev/null | grep -q '{{ restic_version }}'"
+  register: restic_version_check
+  ignore_errors: true
+  changed_when: false
+
+- name: Download restic binary
+  get_url:
+    url: "https://github.com/restic/restic/releases/download/v{{ restic_version }}/restic_{{ restic_version }}_linux_amd64.bz2"
+    dest: "/tmp/restic_{{ restic_version }}_linux_amd64.bz2"
+    mode: '0644'
+  become: yes
+  when: restic_version_check.rc != 0
+
+- name: Decompress and install restic binary
+  shell: |
+    bzip2 -d -k /tmp/restic_{{ restic_version }}_linux_amd64.bz2
+    install -m 755 /tmp/restic_{{ restic_version }}_linux_amd64 {{ restic_bin }}
+    rm -f /tmp/restic_{{ restic_version }}_linux_amd64 /tmp/restic_{{ restic_version }}_linux_amd64.bz2
+  become: yes
+  when: restic_version_check.rc != 0
+
+- name: Verify restic is functional
+  command: "{{ restic_bin }} version"
+  register: restic_verify
+  changed_when: false
+
+- name: Display restic version
+  debug:
+    msg: "Restic installed: {{ restic_verify.stdout_lines[0] }}"

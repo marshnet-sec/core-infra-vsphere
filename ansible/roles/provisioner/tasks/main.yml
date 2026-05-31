@@ -1,0 +1,24 @@
+# roles/provisioner/tasks/main.yml
+---
+- name: Include Python setup
+  include_tasks: python.yml
+
+- name: Include tfenv and Terraform setup
+  include_tasks: terraform.yml
+
+- name: Include Packer setup
+  include_tasks: packer.yml
+
+- name: Include Ansible setup
+  include_tasks: ansible.yml
+
+- name: Include Docker setup
+  include_tasks: docker.yml
+  when: install_docker | bool
+
+- name: Include govc setup
+  include_tasks: govc.yml
+  when: install_govc | bool
+
+- name: Include workspace and SSH setup
+  include_tasks: workspace.yml

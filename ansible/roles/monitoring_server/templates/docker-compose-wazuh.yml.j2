@@ -1,0 +1,156 @@
+# Wazuh Docker Compose — Manager + Indexer + Dashboard (single-node)
+# Managed by Ansible — do not edit manually
+# Based on wazuh/wazuh-docker v{{ wazuh_version }} single-node/docker-compose.yml
+#
+# Key design notes:
+#   - Custom opensearch.yml is mounted into the indexer so cert paths are
+#     explicit; the wazuh-indexer image's Java SecurityManager grants read
+#     access only to /usr/share/wazuh-indexer/certs/.
+#   - internal_users.yml is mounted with a bcrypt hash generated at deploy
+#     time by hash.sh; securityadmin.sh applies it on first boot.
+#   - Cert filenames match the defaults the image's baked-in config expects,
+#     so no env-var overrides are needed.
+
+services:
+  wazuh-indexer:
+    image: wazuh/wazuh-indexer:{{ wazuh_version }}
+    container_name: wazuh-indexer
+    hostname: wazuh-indexer
+    restart: unless-stopped
+    environment:
+      - "OPENSEARCH_JAVA_OPTS=-Xms{{ wazuh_indexer_heap }} -Xmx{{ wazuh_indexer_heap }}"
+      - "bootstrap.memory_lock=true"
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - wazuh-indexer-data:/var/lib/wazuh-indexer
+      - {{ wazuh_data_dir }}/config/wazuh_indexer/opensearch.yml:/usr/share/wazuh-indexer/opensearch.yml:ro
+      - {{ wazuh_data_dir }}/config/wazuh_indexer/internal_users.yml:/usr/share/wazuh-indexer/opensearch-security/internal_users.yml:ro
+      - {{ wazuh_data_dir }}/config/certs/root-ca.pem:/usr/share/wazuh-indexer/certs/root-ca.pem:ro
+      - {{ wazuh_data_dir }}/config/certs/indexer.pem:/usr/share/wazuh-indexer/certs/indexer.pem:ro
+      - {{ wazuh_data_dir }}/config/certs/indexer-key.pem:/usr/share/wazuh-indexer/certs/indexer-key.pem:ro
+      - {{ wazuh_data_dir }}/config/certs/admin.pem:/usr/share/wazuh-indexer/certs/admin.pem:ro
+      - {{ wazuh_data_dir }}/config/certs/admin-key.pem:/usr/share/wazuh-indexer/certs/admin-key.pem:ro
+    ports:
+      - "{{ wazuh_indexer_port }}:9200"
+    # No healthcheck: the wazuh-indexer image does not ship curl/wget, so
+    # every HTTP-based check silently exits non-zero and docker marks the
+    # container unhealthy forever. The official wazuh-docker compose omits
+    # healthchecks for the same reason. Ansible waits for the TLS port
+    # before running securityadmin.sh (see tasks/wazuh.yml).
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  wazuh-manager:
+    image: wazuh/wazuh-manager:{{ wazuh_version }}
+    container_name: wazuh-manager
+    hostname: wazuh-manager
+    restart: unless-stopped
+    depends_on:
+      - wazuh-indexer
+    environment:
+      - "INDEXER_URL=https://wazuh-indexer:9200"
+      - "INDEXER_USERNAME=admin"
+      - "INDEXER_PASSWORD={{ wazuh_indexer_password }}"
+      - "FILEBEAT_SSL_VERIFICATION_MODE=full"
+      - "SSL_CERTIFICATE_AUTHORITIES=/etc/ssl/root-ca.pem"
+      - "SSL_CERTIFICATE=/etc/ssl/filebeat.pem"
+      - "SSL_KEY=/etc/ssl/filebeat.key"
+      - "API_USERNAME=wazuh-wui"
+      - "API_PASSWORD={{ wazuh_api_password }}"
+    # Named volumes (not bind mounts) for /var/ossec/* — bind mounts shadow
+    # the image's baked-in files (e.g. etc/shared/ar.conf, rules, decoders),
+    # causing wazuh-analysisd to fail with "Could not open file 'etc/shared/ar.conf'".
+    # Named volumes copy the image contents on first mount, so defaults persist.
+    volumes:
+      - wazuh-manager-api-config:/var/ossec/api/configuration
+      - wazuh-manager-etc:/var/ossec/etc
+      - wazuh-manager-logs:/var/ossec/logs
+      - wazuh-manager-queue:/var/ossec/queue
+      - wazuh-manager-var-multigroups:/var/ossec/var/multigroups
+      - wazuh-manager-integrations:/var/ossec/integrations
+      - wazuh-manager-active-response:/var/ossec/active-response/bin
+      - wazuh-manager-agentless:/var/ossec/agentless
+      - wazuh-manager-wodles:/var/ossec/wodles
+      - wazuh-filebeat-etc:/etc/filebeat
+      - wazuh-filebeat-var:/var/lib/filebeat
+      - {{ wazuh_data_dir }}/config/wazuh_manager/etc/ossec.conf:/wazuh-config-mount/etc/ossec.conf:ro
+      # NOTE: local_rules.xml is NOT bind-mounted here. Any file bind mount
+      # inside /var/ossec/etc causes the wazuh-init script to detect
+      # "/var/ossec/etc already mounted" and skip seeding the named volume
+      # from data_tmp, leaving shared/ar.conf missing → analysisd crashes.
+      # Instead it's copied in via `docker cp` from an Ansible task after
+      # the stack starts; see tasks/wazuh.yml.
+      - {{ wazuh_data_dir }}/config/certs/root-ca.pem:/etc/ssl/root-ca.pem:ro
+      - {{ wazuh_data_dir }}/config/certs/filebeat.pem:/etc/ssl/filebeat.pem:ro
+      - {{ wazuh_data_dir }}/config/certs/filebeat-key.pem:/etc/ssl/filebeat.key:ro
+    ports:
+      - "{{ wazuh_manager_port }}:1514"
+      - "1515:1515"
+      - "{{ wazuh_api_port }}:55000"
+      - "514:514/udp"
+    # No healthcheck (see wazuh-indexer above) — Ansible waits for the API.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  wazuh-dashboard:
+    image: wazuh/wazuh-dashboard:{{ wazuh_version }}
+    container_name: wazuh-dashboard
+    hostname: wazuh-dashboard
+    restart: unless-stopped
+    depends_on:
+      - wazuh-indexer
+    environment:
+      - "INDEXER_USERNAME=admin"
+      - "INDEXER_PASSWORD={{ wazuh_indexer_password }}"
+      - "WAZUH_API_URL=https://wazuh-manager"
+      - "DASHBOARD_USERNAME=kibanaserver"
+      - "DASHBOARD_PASSWORD={{ wazuh_indexer_password }}"
+      - "API_USERNAME=wazuh-wui"
+      - "API_PASSWORD={{ wazuh_api_password }}"
+    volumes:
+      - {{ wazuh_data_dir }}/config/wazuh_dashboard/opensearch_dashboards.yml:/usr/share/wazuh-dashboard/config/opensearch_dashboards.yml:ro
+      # wazuh.yml is NOT mounted — the image's /wazuh_app_config.sh generates
+      # it from WAZUH_API_URL / API_USERNAME / API_PASSWORD env vars on boot.
+      # Mounting our own copy causes a duplicated `hosts:` key because the
+      # script appends rather than replaces.
+      - {{ wazuh_data_dir }}/config/certs/root-ca.pem:/usr/share/wazuh-dashboard/certs/root-ca.pem:ro
+      - {{ wazuh_data_dir }}/config/certs/dashboard.pem:/usr/share/wazuh-dashboard/certs/dashboard.pem:ro
+      - {{ wazuh_data_dir }}/config/certs/dashboard-key.pem:/usr/share/wazuh-dashboard/certs/dashboard-key.pem:ro
+    ports:
+      - "{{ wazuh_dashboard_port }}:5601"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+# Named volumes — persisted under /var/lib/docker/volumes/<name>/_data on the
+# host. These must be named volumes (not bind mounts) so the image's baked-in
+# contents (rules, decoders, ar.conf, filebeat config, etc.) are copied on
+# first mount. Bind-mounting an empty host dir shadows those files and
+# wazuh-analysisd refuses to start.
+volumes:
+  wazuh-indexer-data:
+  wazuh-manager-api-config:
+  wazuh-manager-etc:
+  wazuh-manager-logs:
+  wazuh-manager-queue:
+  wazuh-manager-var-multigroups:
+  wazuh-manager-integrations:
+  wazuh-manager-active-response:
+  wazuh-manager-agentless:
+  wazuh-manager-wodles:
+  wazuh-filebeat-etc:
+  wazuh-filebeat-var:

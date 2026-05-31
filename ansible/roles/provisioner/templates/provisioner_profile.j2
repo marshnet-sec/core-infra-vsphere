@@ -1,0 +1,25 @@
+# {{ ansible_managed }}
+# Provisioner shell environment
+
+# tfenv
+export TFENV_ROOT="{{ tfenv_root }}"
+export PATH="{{ tfenv_root }}/bin:$PATH"
+
+# Ansible virtualenv binaries
+export PATH="{{ provisioner_home }}/.ansible-venv/bin:$PATH"
+
+# govc defaults (set GOVC_PASSWORD via env or vault at runtime)
+export GOVC_INSECURE=1
+
+# Workspace
+export PROJECTS_DIR="{{ provisioner_workspace }}"
+
+# Aliases
+alias tf="terraform"
+alias tfplan="terraform plan"
+alias tfapply="terraform apply"
+alias tfdestroy="terraform destroy"
+alias tfinit="terraform init"
+alias ap="ansible-playbook"
+alias ave="ansible-vault encrypt"
+alias avd="ansible-vault decrypt"

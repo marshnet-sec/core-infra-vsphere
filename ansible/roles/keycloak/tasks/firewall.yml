@@ -1,0 +1,15 @@
+# roles/keycloak/tasks/firewall.yml
+---
+- name: Allow Keycloak service ports through UFW
+  ufw:
+    rule: allow
+    port: "{{ item.port | string }}"
+    proto: "{{ item.proto }}"
+    comment: "{{ item.comment }}"
+  loop: "{{ keycloak_firewall_ports }}"
+  become: yes
+
+- name: Reload UFW
+  ufw:
+    state: reloaded
+  become: yes

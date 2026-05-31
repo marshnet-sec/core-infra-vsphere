@@ -1,0 +1,154 @@
+---
+# roles/keycloak/defaults/main.yml
+#
+# Keycloak identity provider — Docker Compose stack of:
+#   - quay.io/keycloak/keycloak   (Quarkus-based server, HTTP only)
+#   - postgres:16-alpine           (persistent store for realms/users/clients)
+#
+# TLS terminates on Caddy (Provisioner); Keycloak's HTTP listener is proxied
+# to over the internal VLAN with X-Forwarded-* headers. KC_HOSTNAME must
+# match the Caddy route, otherwise Keycloak rejects every redirect_uri as
+# "Invalid parameter: redirect_uri" and nothing logs in.
+
+# ── Image versions ────────────────────────────────────────────────────────────
+keycloak_version:   "{{ lookup('env', 'KEYCLOAK_VERSION') | default('26.0.7', true) }}"
+keycloak_image:     "quay.io/keycloak/keycloak:{{ keycloak_version }}"
+postgres_image:     "postgres:16-alpine"
+
+# ── Base directories (local to the VM) ────────────────────────────────────────
+keycloak_base_dir:   /opt/keycloak
+keycloak_db_dir:     "{{ keycloak_base_dir }}/db"
+keycloak_db_dump_dir: "{{ keycloak_base_dir }}/db-dump"
+keycloak_import_dir: "{{ keycloak_base_dir }}/import"
+keycloak_data_dir:   "{{ keycloak_base_dir }}/data"
+
+# ── Docker network ────────────────────────────────────────────────────────────
+docker_network_name: keycloak-network
+
+# ── External URL (must match the Caddy route on the Provisioner) ─────────────
+keycloak_hostname: "sso.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}"
+keycloak_external_url: "https://{{ keycloak_hostname }}"
+
+# Caddy on the Provisioner reverse-proxies HTTP → this port.
+# Not 8080: cAdvisor (monitoring_client role, deployed on every Docker host)
+# publishes 8080 on the host, so Keycloak would fail to bind. 8180 is free.
+keycloak_http_port: 8180
+
+# Keycloak must trust X-Forwarded-* from Caddy or all redirects break.
+keycloak_proxy_headers: "xforwarded"
+
+# ── Postgres ──────────────────────────────────────────────────────────────────
+keycloak_db_name:     keycloak
+keycloak_db_user:     keycloak
+keycloak_db_password: "{{ lookup('env', 'KEYCLOAK_DB_PASSWORD') | default('', true) }}"
+
+# ── Bootstrap admin (used by `kc.sh bootstrap-admin`; rotate after first login) ─
+# KC_BOOTSTRAP_ADMIN_* is Keycloak 26+'s replacement for the legacy
+# KEYCLOAK_ADMIN env vars. Seeds one temporary admin user in the `master` realm
+# so we can log in the first time. Change the password via the admin console
+# afterwards and remove these vars on the next deploy if you want belt-and-braces.
+keycloak_bootstrap_admin_user:     "{{ lookup('env', 'KEYCLOAK_ADMIN_USER')     | default('admin', true) }}"
+keycloak_bootstrap_admin_password: "{{ lookup('env', 'KEYCLOAK_ADMIN_PASSWORD') | default('', true) }}"
+
+# ── Realm bootstrap ──────────────────────────────────────────────────────────
+# On first boot Keycloak imports any realm JSON in {{ keycloak_import_dir }}
+# because we start it with `--import-realm`. Subsequent boots skip import
+# (the realm already exists) — update clients via the admin UI or kcadm.sh.
+keycloak_realm_name: homelab
+keycloak_realm_display_name: "Homelab"
+
+# Client IDs + redirect URIs for the Phase 1 consumers. Client secrets come
+# from secrets.env so they are never committed to git. Redirect URIs MUST
+# match exactly what each consumer advertises, or OIDC login fails with an
+# "Invalid parameter: redirect_uri" error and zero logs.
+keycloak_clients:
+  - id: gitlab
+    secret: "{{ lookup('env', 'KEYCLOAK_CLIENT_SECRET_GITLAB') | default('', true) }}"
+    root_url: "https://gitlab.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}"
+    redirect_uris:
+      - "https://gitlab.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}/users/auth/openid_connect/callback"
+  - id: nextcloud
+    secret: "{{ lookup('env', 'KEYCLOAK_CLIENT_SECRET_NEXTCLOUD') | default('', true) }}"
+    root_url: "https://nextcloud.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}"
+    redirect_uris:
+      - "https://nextcloud.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}/apps/user_oidc/code"
+    # user_oidc sends users to the site root after RP-initiated logout, but
+    # the default `post.logout.redirect.uris="+"` only accepts URIs that
+    # already match `redirectUris`. Whitelist the homepage explicitly so
+    # logout doesn't end on Keycloak's "Invalid redirect uri" page.
+    post_logout_redirect_uris:
+      - "https://nextcloud.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}/"
+  - id: grafana
+    secret: "{{ lookup('env', 'KEYCLOAK_CLIENT_SECRET_GRAFANA') | default('', true) }}"
+    root_url: "https://grafana.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}"
+    redirect_uris:
+      - "https://grafana.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}/login/generic_oauth"
+  - id: minio
+    secret: "{{ lookup('env', 'KEYCLOAK_CLIENT_SECRET_MINIO') | default('', true) }}"
+    root_url: "https://minio.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}"
+    redirect_uris:
+      - "https://minio.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}/oauth_callback"
+  # Vault — federates the Vault UI login to Keycloak. Two redirect URIs:
+  # the in-browser callback (vault UI), and localhost:8250 for the
+  # `vault login -method=oidc` CLI flow (the CLI spins a tiny temp
+  # listener to receive the auth code on first run).
+  - id: vault
+    secret: "{{ lookup('env', 'KEYCLOAK_CLIENT_SECRET_VAULT') | default('', true) }}"
+    root_url: "https://vault.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}"
+    redirect_uris:
+      - "https://vault.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}/ui/vault/auth/oidc/oidc/callback"
+      - "http://localhost:8250/oidc/callback"
+  # Vaultwarden — Bitwarden-compatible password manager (HUMAN secrets,
+  # distinct from HashiCorp Vault above). Native OIDC since Vaultwarden 1.32.
+  # Redirect path is /identity/connect/oidc-signin (Vaultwarden's own SSO
+  # callback, NOT Keycloak's standard /oauth_callback).
+  - id: vaultwarden
+    secret: "{{ lookup('env', 'KEYCLOAK_CLIENT_SECRET_VAULTWARDEN') | default('', true) }}"
+    root_url: "https://vaultwarden.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}"
+    redirect_uris:
+      - "https://vaultwarden.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}/identity/connect/oidc-signin"
+  # NB: NO security_onion client.
+  # SO 2.4 OIDC is a Pro-licensed feature — the kratos.yaml.jinja template
+  # only renders the OIDC provider block when `'odc' in features`, and
+  # `features` is populated by SO's license server (Elastic License 2.0
+  # forbids circumventing this check). The community edition silently
+  # drops any OIDC config you set in the SOC UI. We therefore do not ship
+  # a Keycloak client for SO. If a Pro license is ever applied, re-add
+  # an entry here using redirect_uri:
+  #   https://securityonion.{{ '{{' }} CLOUDFLARE_DOMAIN }}/self-service/methods/oidc/callback/keycloak
+  # See docs/runbooks/security-onion-server.md §"Phase 4 — SSO" for the
+  # full investigation that landed us here.
+
+# ── Phase 2 — oauth2-proxy clients (one per protected upstream) ───────────────
+# Each protected service behind Caddy's forward_auth gets its OWN Keycloak
+# client so: (a) redirect_uri validation is strict (no wildcards), (b) the
+# Keycloak event log shows which upstream a login was for, (c) rotating
+# a compromised client secret only affects that one service.
+#
+# The oauth2-proxy container on the Provisioner runs one instance per
+# service, reading the matching secret from secrets.env at render time.
+# Adding a new oauth2-proxy-protected service is exactly: (1) add an entry
+# here, (2) add KEYCLOAK_CLIENT_SECRET_OAUTH2_PROXY_<SVC> to secrets.env,
+# (3) add the service to oauth2_proxy_services in stack_provisioner.
+  # Monitoring raw UIs — Prometheus + Alertmanager on Monitoring-Server (10.0.0.35)
+  - id: oauth2-proxy-prometheus
+    secret: "{{ lookup('env', 'KEYCLOAK_CLIENT_SECRET_OAUTH2_PROXY_PROMETHEUS') | default('', true) }}"
+    root_url: "https://prometheus.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}"
+    redirect_uris:
+      - "https://prometheus.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}/oauth2/callback"
+  - id: oauth2-proxy-alertmanager
+    secret: "{{ lookup('env', 'KEYCLOAK_CLIENT_SECRET_OAUTH2_PROXY_ALERTMANAGER') | default('', true) }}"
+    root_url: "https://alertmanager.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}"
+    redirect_uris:
+      - "https://alertmanager.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}/oauth2/callback"
+  # MinIO — supplements Phase 1 STS integration with a browser SSO gate
+  # fronting the console (the OSS console dropped the built-in SSO button).
+  - id: oauth2-proxy-minio
+    secret: "{{ lookup('env', 'KEYCLOAK_CLIENT_SECRET_OAUTH2_PROXY_MINIO') | default('', true) }}"
+    root_url: "https://minio.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}"
+    redirect_uris:
+      - "https://minio.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}/oauth2/callback"
+
+# ── Firewall ──────────────────────────────────────────────────────────────────
+keycloak_firewall_ports:
+  - { port: "{{ keycloak_http_port }}", proto: tcp, comment: "Keycloak HTTP (Caddy upstream)" }

@@ -1,0 +1,40 @@
+---
+# group_vars/stack_security_onion/main.yml
+# Variables for the Security-Onion stack (stack_security_onion group).
+#
+# Security Onion 2.4 runs on Oracle Linux 9. DO NOT apply the `common`
+# role or `monitoring_client` role to this host — both are Debian/apt.
+# The `security_onion_config` role provides OL9-compatible equivalents.
+
+# ── Wazuh agent grouping (so Wazuh-side rules can scope to this host) ───────
+monitoring_wazuh_groups: "default,security_onion"
+
+# ── FIM: tuned for SO — Salt owns most of /etc so we only watch the parts
+#         a human realistically edits.
+monitoring_fim_extra_paths:
+  - /opt/so/saltstack/local/pillar
+  - /opt/so/conf
+
+# NB: NO SSO/OIDC toggle.
+# SO 2.4 OIDC is a Pro-licensed feature; community edition silently drops
+# the config. SOC stays on local auth. See
+# docs/runbooks/security-onion-server.md §"Phase 4 — SSO".
+
+# ── NFS cold-PCAP archive — DEFERRED (enable later if retention tightens) ───
+so_nfs_archive_enabled: false
+# so_nfs_archive_server: "10.10.40.11"   # TrueNAS
+# so_nfs_archive_export: "/mnt/POOL01/security-onion-archive"
+
+# ── Backup client ───────────────────────────────────────────────────────────
+# NB: backup_client role is Debian-apt and is NOT applied to this host.
+# We document the paths we WOULD back up; a follow-up can add an OL9-
+# compatible restic bundle or run backups off-host via NFS/rclone from the
+# backup-server. For now these keys are advisory.
+#
+# Do NOT back up /nsm — indices + PCAP are replaceable from live traffic.
+# Do back up SO's custom Salt pillars + base config — small + irreplaceable.
+backup_bucket: "stack-security-onion"
+backup_timer_offset: "40"    # 01:40 daily
+backup_paths:
+  - /opt/so/saltstack/local
+  - /opt/so/conf

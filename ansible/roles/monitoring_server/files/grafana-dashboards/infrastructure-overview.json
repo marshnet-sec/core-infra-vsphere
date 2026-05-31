@@ -1,0 +1,383 @@
+{
+  "uid": "infrastructure-overview",
+  "title": "Infrastructure Overview",
+  "description": "High-level overview of all homelab VMs and services",
+  "tags": ["infrastructure", "overview"],
+  "timezone": "browser",
+  "editable": true,
+  "graphTooltip": 1,
+  "refresh": "30s",
+  "time": { "from": "now-1h", "to": "now" },
+  "templating": { "list": [] },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "VMs Up",
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        {
+          "expr": "count(up{job=\"node-exporter\"} == 1)",
+          "legendFormat": "VMs Up"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "yellow", "value": 5 },
+              { "color": "green", "value": 7 }
+            ]
+          },
+          "unit": "short"
+        }
+      },
+      "options": { "colorMode": "background", "graphMode": "none", "textMode": "value" }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Total Containers",
+      "gridPos": { "h": 4, "w": 4, "x": 4, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        {
+          "expr": "count(container_last_seen{name!=\"\"})",
+          "legendFormat": "Containers"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "steps": [
+              { "color": "blue", "value": null }
+            ]
+          },
+          "unit": "short"
+        }
+      },
+      "options": { "colorMode": "background", "graphMode": "none", "textMode": "value" }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Alerts Firing",
+      "gridPos": { "h": 4, "w": 4, "x": 8, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        {
+          "expr": "count(ALERTS{alertstate=\"firing\"}) OR vector(0)",
+          "legendFormat": "Firing"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 1 },
+              { "color": "red", "value": 5 }
+            ]
+          },
+          "unit": "short"
+        }
+      },
+      "options": { "colorMode": "background", "graphMode": "none", "textMode": "value" }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Backup Jobs Succeeded (24h)",
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        {
+          "expr": "count(restic_backup_success_total > 0) OR vector(0)",
+          "legendFormat": "Succeeded"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "green", "value": 1 }
+            ]
+          },
+          "unit": "short"
+        }
+      },
+      "options": { "colorMode": "background", "graphMode": "none", "textMode": "value" }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Backup Jobs Failed (24h)",
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        {
+          "expr": "count(restic_backup_failure_total > 0) OR vector(0)",
+          "legendFormat": "Failed"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 1 }
+            ]
+          },
+          "unit": "short"
+        }
+      },
+      "options": { "colorMode": "background", "graphMode": "none", "textMode": "value" }
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "VM Status Overview",
+      "gridPos": { "h": 10, "w": 24, "x": 0, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        {
+          "expr": "up{job=\"node-exporter\"}",
+          "legendFormat": "{{ vm }}",
+          "format": "table",
+          "instant": true,
+          "refId": "A"
+        },
+        {
+          "expr": "100 - (avg by (vm, stack) (rate(node_cpu_seconds_total{mode=\"idle\"}[5m])) * 100)",
+          "legendFormat": "{{ vm }}",
+          "format": "table",
+          "instant": true,
+          "refId": "B"
+        },
+        {
+          "expr": "(1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100",
+          "legendFormat": "{{ vm }}",
+          "format": "table",
+          "instant": true,
+          "refId": "C"
+        },
+        {
+          "expr": "(1 - node_filesystem_avail_bytes{mountpoint=\"/\"} / node_filesystem_size_bytes{mountpoint=\"/\"}) * 100",
+          "legendFormat": "{{ vm }}",
+          "format": "table",
+          "instant": true,
+          "refId": "D"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "renameByName": {
+              "Value #A": "Status",
+              "Value #B": "CPU %",
+              "Value #C": "Memory %",
+              "Value #D": "Disk %",
+              "vm": "VM",
+              "stack": "Stack"
+            },
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "job": true,
+              "instance": true
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "percent" },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "Status" },
+            "properties": [
+              { "id": "unit", "value": "short" },
+              { "id": "mappings", "value": [
+                { "type": "value", "options": { "0": { "text": "DOWN", "color": "red" }, "1": { "text": "UP", "color": "green" } } }
+              ]}
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "CPU %" },
+            "properties": [
+              { "id": "thresholds", "value": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 70 }, { "color": "red", "value": 90 }] } },
+              { "id": "custom.displayMode", "value": "color-background" }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Memory %" },
+            "properties": [
+              { "id": "thresholds", "value": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 70 }, { "color": "red", "value": 90 }] } },
+              { "id": "custom.displayMode", "value": "color-background" }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Disk %" },
+            "properties": [
+              { "id": "thresholds", "value": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 70 }, { "color": "red", "value": 90 }] } },
+              { "id": "custom.displayMode", "value": "color-background" }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 10,
+      "type": "row",
+      "title": "Provisioner-Server",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 14 },
+      "collapsed": true,
+      "panels": [
+        {
+          "id": 11,
+          "type": "gauge",
+          "title": "CPU",
+          "gridPos": { "h": 5, "w": 8, "x": 0, "y": 15 },
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "targets": [{ "expr": "100 - (avg(rate(node_cpu_seconds_total{vm=\"Provisioner-Server\",mode=\"idle\"}[5m])) * 100)" }],
+          "fieldConfig": { "defaults": { "unit": "percent", "max": 100, "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 70 }, { "color": "red", "value": 90 }] } } }
+        },
+        {
+          "id": 12,
+          "type": "gauge",
+          "title": "Memory",
+          "gridPos": { "h": 5, "w": 8, "x": 8, "y": 15 },
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "targets": [{ "expr": "(1 - node_memory_MemAvailable_bytes{vm=\"Provisioner-Server\"} / node_memory_MemTotal_bytes{vm=\"Provisioner-Server\"}) * 100" }],
+          "fieldConfig": { "defaults": { "unit": "percent", "max": 100, "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 70 }, { "color": "red", "value": 90 }] } } }
+        },
+        {
+          "id": 13,
+          "type": "gauge",
+          "title": "Disk",
+          "gridPos": { "h": 5, "w": 8, "x": 16, "y": 15 },
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "targets": [{ "expr": "(1 - node_filesystem_avail_bytes{vm=\"Provisioner-Server\",mountpoint=\"/\"} / node_filesystem_size_bytes{vm=\"Provisioner-Server\",mountpoint=\"/\"}) * 100" }],
+          "fieldConfig": { "defaults": { "unit": "percent", "max": 100, "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 70 }, { "color": "red", "value": 90 }] } } }
+        }
+      ]
+    },
+    {
+      "id": 40,
+      "type": "row",
+      "title": "Backup-Server",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 17 },
+      "collapsed": true,
+      "panels": [
+        {
+          "id": 41,
+          "type": "gauge",
+          "title": "CPU",
+          "gridPos": { "h": 5, "w": 8, "x": 0, "y": 18 },
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "targets": [{ "expr": "100 - (avg(rate(node_cpu_seconds_total{vm=\"Backup-Server\",mode=\"idle\"}[5m])) * 100)" }],
+          "fieldConfig": { "defaults": { "unit": "percent", "max": 100, "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 70 }, { "color": "red", "value": 90 }] } } }
+        },
+        {
+          "id": 42,
+          "type": "gauge",
+          "title": "Memory",
+          "gridPos": { "h": 5, "w": 8, "x": 8, "y": 18 },
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "targets": [{ "expr": "(1 - node_memory_MemAvailable_bytes{vm=\"Backup-Server\"} / node_memory_MemTotal_bytes{vm=\"Backup-Server\"}) * 100" }],
+          "fieldConfig": { "defaults": { "unit": "percent", "max": 100, "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 70 }, { "color": "red", "value": 90 }] } } }
+        },
+        {
+          "id": 43,
+          "type": "gauge",
+          "title": "Disk",
+          "gridPos": { "h": 5, "w": 8, "x": 16, "y": 18 },
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "targets": [{ "expr": "(1 - node_filesystem_avail_bytes{vm=\"Backup-Server\",mountpoint=\"/\"} / node_filesystem_size_bytes{vm=\"Backup-Server\",mountpoint=\"/\"}) * 100" }],
+          "fieldConfig": { "defaults": { "unit": "percent", "max": 100, "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 70 }, { "color": "red", "value": 90 }] } } }
+        }
+      ]
+    },
+    {
+      "id": 50,
+      "type": "row",
+      "title": "Monitoring-Server",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 18 },
+      "collapsed": true,
+      "panels": [
+        {
+          "id": 51,
+          "type": "gauge",
+          "title": "CPU",
+          "gridPos": { "h": 5, "w": 8, "x": 0, "y": 19 },
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "targets": [{ "expr": "100 - (avg(rate(node_cpu_seconds_total{vm=\"Monitoring-Server\",mode=\"idle\"}[5m])) * 100)" }],
+          "fieldConfig": { "defaults": { "unit": "percent", "max": 100, "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 70 }, { "color": "red", "value": 90 }] } } }
+        },
+        {
+          "id": 52,
+          "type": "gauge",
+          "title": "Memory",
+          "gridPos": { "h": 5, "w": 8, "x": 8, "y": 19 },
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "targets": [{ "expr": "(1 - node_memory_MemAvailable_bytes{vm=\"Monitoring-Server\"} / node_memory_MemTotal_bytes{vm=\"Monitoring-Server\"}) * 100" }],
+          "fieldConfig": { "defaults": { "unit": "percent", "max": 100, "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 70 }, { "color": "red", "value": 90 }] } } }
+        },
+        {
+          "id": 53,
+          "type": "gauge",
+          "title": "Disk",
+          "gridPos": { "h": 5, "w": 8, "x": 16, "y": 19 },
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "targets": [{ "expr": "(1 - node_filesystem_avail_bytes{vm=\"Monitoring-Server\",mountpoint=\"/\"} / node_filesystem_size_bytes{vm=\"Monitoring-Server\",mountpoint=\"/\"}) * 100" }],
+          "fieldConfig": { "defaults": { "unit": "percent", "max": 100, "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 70 }, { "color": "red", "value": 90 }] } } }
+        }
+      ]
+    },
+    {
+      "id": 60,
+      "type": "row",
+      "title": "Dev-Server",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 19 },
+      "collapsed": true,
+      "panels": [
+        {
+          "id": 61,
+          "type": "gauge",
+          "title": "CPU",
+          "gridPos": { "h": 5, "w": 8, "x": 0, "y": 20 },
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "targets": [{ "expr": "100 - (avg(rate(node_cpu_seconds_total{vm=\"Dev-Server\",mode=\"idle\"}[5m])) * 100)" }],
+          "fieldConfig": { "defaults": { "unit": "percent", "max": 100, "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 70 }, { "color": "red", "value": 90 }] } } }
+        },
+        {
+          "id": 62,
+          "type": "gauge",
+          "title": "Memory",
+          "gridPos": { "h": 5, "w": 8, "x": 8, "y": 20 },
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "targets": [{ "expr": "(1 - node_memory_MemAvailable_bytes{vm=\"Dev-Server\"} / node_memory_MemTotal_bytes{vm=\"Dev-Server\"}) * 100" }],
+          "fieldConfig": { "defaults": { "unit": "percent", "max": 100, "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 70 }, { "color": "red", "value": 90 }] } } }
+        },
+        {
+          "id": 63,
+          "type": "gauge",
+          "title": "Disk",
+          "gridPos": { "h": 5, "w": 8, "x": 16, "y": 20 },
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "targets": [{ "expr": "(1 - node_filesystem_avail_bytes{vm=\"Dev-Server\",mountpoint=\"/\"} / node_filesystem_size_bytes{vm=\"Dev-Server\",mountpoint=\"/\"}) * 100" }],
+          "fieldConfig": { "defaults": { "unit": "percent", "max": 100, "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 70 }, { "color": "red", "value": 90 }] } } }
+        }
+      ]
+    }
+  ],
+  "schemaVersion": 39,
+  "version": 1
+}

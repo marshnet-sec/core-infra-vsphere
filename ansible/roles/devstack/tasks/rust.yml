@@ -1,0 +1,49 @@
+# roles/devstack/tasks/rust.yml
+# Installs Rust via rustup
+---
+- name: Check if Rust is already installed
+  stat:
+    path: "{{ devstack_home }}/.cargo/bin/rustc"
+  register: rust_check
+
+- name: Download rustup installer
+  shell: "curl -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh && chmod 755 /tmp/rustup-init.sh"
+  args:
+    creates: /tmp/rustup-init.sh
+  when: not rust_check.stat.exists
+
+- name: Install Rust via rustup
+  command: /tmp/rustup-init.sh -y --default-toolchain stable
+  become: yes
+  become_user: "{{ devstack_user }}"
+  environment:
+    HOME: "{{ devstack_home }}"
+  when: not rust_check.stat.exists
+
+- name: Install common Rust components
+  command: "{{ devstack_home }}/.cargo/bin/rustup component add {{ item }}"
+  loop:
+    - clippy
+    - rustfmt
+    - rust-analyzer
+  become: yes
+  become_user: "{{ devstack_user }}"
+  environment:
+    HOME: "{{ devstack_home }}"
+  changed_when: false
+
+- name: Clean up rustup installer
+  file:
+    path: /tmp/rustup-init.sh
+    state: absent
+
+- name: Verify Rust installation
+  command: "{{ devstack_home }}/.cargo/bin/rustc --version"
+  become: yes
+  become_user: "{{ devstack_user }}"
+  register: rust_version_check
+  changed_when: false
+
+- name: Display Rust version
+  debug:
+    msg: "{{ rust_version_check.stdout }}"

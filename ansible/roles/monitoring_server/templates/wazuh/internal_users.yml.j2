@@ -1,0 +1,55 @@
+---
+# Wazuh Indexer internal users
+# Managed by Ansible — do not edit manually
+#
+# The `hash` field is a bcrypt hash generated at deploy-time by hash.sh
+# (shipped with the wazuh-indexer image). See tasks/wazuh.yml.
+#
+# Schema: OpenSearch Security internal users v2
+
+_meta:
+  type: "internalusers"
+  config_version: 2
+
+admin:
+  hash: "{{ wazuh_indexer_password_hash }}"
+  reserved: true
+  backend_roles:
+  - "admin"
+  description: "Wazuh admin user"
+
+kibanaserver:
+  hash: "{{ wazuh_indexer_password_hash }}"
+  reserved: true
+  description: "Wazuh Dashboard service user"
+
+kibanaro:
+  hash: "{{ wazuh_indexer_password_hash }}"
+  reserved: false
+  backend_roles:
+  - "kibanauser"
+  - "readall"
+  attributes:
+    attribute1: "value1"
+  description: "Wazuh Dashboard read-only user"
+
+logstash:
+  hash: "{{ wazuh_indexer_password_hash }}"
+  reserved: false
+  backend_roles:
+  - "logstash"
+  description: "Logstash user"
+
+readall:
+  hash: "{{ wazuh_indexer_password_hash }}"
+  reserved: false
+  backend_roles:
+  - "readall"
+  description: "Readall user"
+
+snapshotrestore:
+  hash: "{{ wazuh_indexer_password_hash }}"
+  reserved: false
+  backend_roles:
+  - "snapshotrestore"
+  description: "Snapshot restore user"

@@ -1,0 +1,30 @@
+# roles/keycloak/tasks/healthcheck.yml
+# Keycloak 26 exposes a dedicated management port for readiness probes so
+# /health/ready isn't reachable on 8080. We hit the public /realms/master
+# endpoint instead — it returns 200 once the server has finished loading,
+# imported any realm JSON, and is ready to serve OIDC traffic.
+---
+- name: Wait for Keycloak to be ready
+  uri:
+    url: "http://127.0.0.1:{{ keycloak_http_port }}/realms/master"
+    return_content: no
+    status_code: 200
+    headers:
+      Host: "{{ keycloak_hostname }}"
+  register: kc_ready
+  retries: 60
+  delay: 5
+  until: kc_ready.status == 200
+  become: yes
+
+- name: Confirm homelab realm imported
+  uri:
+    url: "http://127.0.0.1:{{ keycloak_http_port }}/realms/{{ keycloak_realm_name }}/.well-known/openid-configuration"
+    status_code: 200
+    headers:
+      Host: "{{ keycloak_hostname }}"
+  register: kc_realm
+  retries: 12
+  delay: 5
+  until: kc_realm.status == 200
+  become: yes

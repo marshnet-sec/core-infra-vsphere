@@ -1,0 +1,16 @@
+# Managed by Ansible — do not edit manually.
+[Unit]
+Description=Auto-unseal HashiCorp Vault using keys at {{ vault_etc_dir }}/unseal.keys
+After=docker.service network-online.target
+Wants=docker.service network-online.target
+ConditionPathExists={{ vault_etc_dir }}/unseal.keys
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vault-unseal
+RemainAfterExit=no
+# If the keys file is wiped or temporarily unreadable, don't crash-loop.
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

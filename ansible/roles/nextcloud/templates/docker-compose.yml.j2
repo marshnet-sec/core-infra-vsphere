@@ -1,0 +1,107 @@
+# Managed by Ansible — do not edit manually.
+# Nextcloud (fpm) + nginx + Postgres + Redis.
+# User data is bind-mounted from the TrueNAS NFS share at {{ nfs_mount_point }}.
+
+services:
+  db:
+    image: {{ postgres_image }}
+    container_name: nextcloud-db
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - {{ nextcloud_db_dir }}:/var/lib/postgresql/data
+    networks:
+      - nextcloud
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U {{ nextcloud_db_user }} -d {{ nextcloud_db_name }}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: {{ redis_image }}
+    container_name: nextcloud-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - {{ nextcloud_redis_dir }}:/data
+    networks:
+      - nextcloud
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  app:
+    image: {{ nextcloud_image }}
+    container_name: nextcloud-app
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      POSTGRES_HOST: db
+    volumes:
+      - {{ nextcloud_html_dir }}:/var/www/html
+      - {{ nextcloud_custom_apps }}:/var/www/html/custom_apps
+      - {{ nextcloud_config_dir }}:/var/www/html/config
+      - {{ nextcloud_themes_dir }}:/var/www/html/themes
+      # User data lives on the TrueNAS NFS mount, kept *outside* /var/www/html
+      # so the entrypoint's rsync/chown does not touch it. Nextcloud is told
+      # about it via NEXTCLOUD_DATA_DIR in .env.
+      - {{ nextcloud_data_dir }}:/nc-data
+    networks:
+      - nextcloud
+
+  # Sidecar that runs `php -f cron.php` every 5 minutes via the image's
+  # bundled /cron.sh loop. Without this, cron.php never fires and the admin
+  # overview shows "Last job execution ran X minutes ago. Something seems
+  # wrong." We deliberately use the SAME image and bind-mount the SAME html/
+  # config volumes as `app` — anything else and the cron container would see
+  # a different filesystem and miss app updates.
+  cron:
+    image: {{ nextcloud_image }}
+    container_name: nextcloud-cron
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_started
+    env_file: .env
+    environment:
+      POSTGRES_HOST: db
+    entrypoint: /cron.sh
+    volumes:
+      - {{ nextcloud_html_dir }}:/var/www/html
+      - {{ nextcloud_custom_apps }}:/var/www/html/custom_apps
+      - {{ nextcloud_config_dir }}:/var/www/html/config
+      - {{ nextcloud_themes_dir }}:/var/www/html/themes
+      - {{ nextcloud_data_dir }}:/nc-data
+    networks:
+      - nextcloud
+
+  nginx:
+    image: {{ nginx_image }}
+    container_name: nextcloud-nginx
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - "{{ nextcloud_http_port }}:80"
+    volumes:
+      - {{ nextcloud_nginx_dir }}/nginx.conf:/etc/nginx/nginx.conf:ro
+      # nginx needs read access to the static assets served by PHP-FPM.
+      - {{ nextcloud_html_dir }}:/var/www/html:ro
+      - {{ nextcloud_custom_apps }}:/var/www/html/custom_apps:ro
+      - {{ nextcloud_themes_dir }}:/var/www/html/themes:ro
+      # nginx does not need access to user data — PHP-FPM serves it.
+    networks:
+      - nextcloud
+
+networks:
+  nextcloud:
+    name: {{ docker_network_name }}
+    driver: bridge

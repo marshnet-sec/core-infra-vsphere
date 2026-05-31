@@ -1,0 +1,19 @@
+# {{ ansible_managed }}
+# SSH client configuration for provisioner VM
+
+Host *
+    StrictHostKeyChecking no
+    UserKnownHostsFile /dev/null
+    ServerAliveInterval 60
+    ServerAliveCountMax 3
+    ForwardAgent yes
+    AddKeysToAgent yes
+    IdentitiesOnly yes
+    LogLevel ERROR
+
+# vSphere managed hosts
+Host 10.10.*.*
+    User {{ provisioner_user }}
+    IdentityFile {{ provisioner_home }}/.ssh/id_ed25519
+    StrictHostKeyChecking no
+    UserKnownHostsFile /dev/null

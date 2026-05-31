@@ -1,0 +1,40 @@
+---
+# roles/truenas_config/defaults/main.yml
+#
+# Defaults for the truenas_config role. Override in
+# inventory/group_vars/all/main.yml or via --extra-vars.
+
+# ── Connection ────────────────────────────────────────────────────────────────
+# API endpoint — derived from the global truenas_ip in group_vars/all
+truenas_api_url: "https://{{ truenas_ip }}/api/v2.0"
+truenas_api_validate_certs: false   # TrueNAS ships with self-signed cert by default
+
+# API key (create via Web UI → My Settings → API Keys).
+# Store the actual value in secrets.env as TRUENAS_API_KEY, then reference it
+# from group_vars/all/main.yml as truenas_api_key.
+truenas_api_key: "{{ lookup('env', 'TRUENAS_API_KEY') | default('', true) }}"
+
+# ── Pool expectations (used by health checks) ────────────────────────────────
+truenas_expected_pool_name: "POOL01"
+truenas_expected_pool_topology: "raidz2"
+truenas_expected_disk_count: 8
+truenas_expected_disk_model: "ST1200MM0007"
+
+# ── Config backup ────────────────────────────────────────────────────────────
+# Where to drop downloaded .db files on the Ansible controller
+truenas_config_backup_dir: "{{ playbook_dir }}/../../outputs/truenas-backups"
+truenas_config_backup_keep: 14   # keep the last N backups, prune the rest
+
+# ── Expected shares (used by validation tasks) ───────────────────────────────
+# Declarative expectation — the role will WARN if any are missing but will
+# not create them (share creation touches permissions and should be reviewed
+# by a human). Populate from your pre-rebuild snapshot.
+truenas_expected_smb_shares:
+  - name: backup_servers
+    path: /mnt/POOL01/backup_servers
+
+truenas_expected_nfs_exports:
+  - path: /mnt/POOL01/backup_servers
+
+# ── Alert destinations ───────────────────────────────────────────────────────
+truenas_alert_email: ""   # set in group_vars if you want email alerts wired up

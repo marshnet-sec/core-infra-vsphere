@@ -1,0 +1,8 @@
+---
+# roles/gitlab_runner/handlers/main.yml
+- name: Restart gitlab-runner
+  systemd:
+    name: gitlab-runner
+    state: restarted
+    daemon_reload: yes
+  become: yes

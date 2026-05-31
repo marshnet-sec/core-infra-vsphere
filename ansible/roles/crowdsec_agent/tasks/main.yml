@@ -1,0 +1,136 @@
+---
+# roles/crowdsec_agent/tasks/main.yml — Per-VM CrowdSec agent
+#
+# Installs the official `crowdsec` apt package, points it at the central
+# LAPI on the Monitoring-Server, and subscribes to the per-stack collection
+# set. Local API on the agent itself is disabled — only the central LAPI on
+# the Monitoring-Server holds the decisions DB.
+#
+# Wrapped in a tagged block so `make ansible STACK=<name> TAGS=crowdsec`
+# targets just this role across every per-stack playbook — avoids a full
+# `STACK=all` re-run when all you need is the agent.
+
+- name: CrowdSec agent — install + register
+  become: yes
+  tags: [crowdsec, crowdsec_agent]
+  block:
+    - name: Add CrowdSec apt key
+      ansible.builtin.shell: |
+        set -euo pipefail
+        curl -fsSL https://packagecloud.io/crowdsec/crowdsec/gpgkey \
+          | gpg --dearmor -o /usr/share/keyrings/crowdsec.gpg
+      args:
+        creates: /usr/share/keyrings/crowdsec.gpg
+        executable: /bin/bash
+
+    # CrowdSec's packagecloud repo only ships bullseye + bookworm. The
+    # binary is statically-linked Go, so the bookworm package runs fine on
+    # trixie (Debian 13) — pin the suite explicitly until upstream adds
+    # trixie. Bump this map when newer Debian releases land.
+    - name: Resolve CrowdSec apt suite (trixie maps to bookworm — upstream lag)
+      set_fact:
+        crowdsec_apt_suite: "{{ {'trixie': 'bookworm'}.get(ansible_distribution_release, ansible_distribution_release) }}"
+
+    - name: Add CrowdSec apt repository
+      copy:
+        content: |
+          deb [signed-by=/usr/share/keyrings/crowdsec.gpg] https://packagecloud.io/crowdsec/crowdsec/debian/ {{ crowdsec_apt_suite }} main
+          deb-src [signed-by=/usr/share/keyrings/crowdsec.gpg] https://packagecloud.io/crowdsec/crowdsec/debian/ {{ crowdsec_apt_suite }} main
+        dest: /etc/apt/sources.list.d/crowdsec.list
+        mode: '0644'
+      register: crowdsec_repo
+
+    - name: Update apt cache for the CrowdSec repo only
+      # Scoped to /etc/apt/sources.list.d/crowdsec.list so any unrelated
+      # broken repos on the host (k8s, third-party PPAs etc.) don't fail
+      # the Update Cache step. The CrowdSec install step below will hard-
+      # fail if the package genuinely can't be resolved.
+      ansible.builtin.command:
+        cmd: >
+          apt-get update
+          -o Dir::Etc::sourcelist=sources.list.d/crowdsec.list
+          -o Dir::Etc::sourceparts=-
+          -o APT::Get::List-Cleanup=0
+      changed_when: false
+      when: crowdsec_repo.changed
+
+    - name: Install CrowdSec agent
+      apt:
+        name: crowdsec
+        state: present
+      notify: Restart CrowdSec
+
+    - name: Configure agent to use central LAPI (no local API)
+      template:
+        src: config.yaml.local.j2
+        dest: /etc/crowdsec/config.yaml.local
+        owner: root
+        group: root
+        mode: '0640'
+      notify: Restart CrowdSec
+
+    - name: Register agent with central LAPI (idempotent — no-op if already enrolled)
+      # `cscli lapi register` writes /etc/crowdsec/local_api_credentials.yaml
+      # with a generated token. The machine starts in "pending validation"
+      # state on the LAPI — the next task auto-validates it.
+      shell: |
+        set -euo pipefail
+        if ! grep -q '^url: {{ crowdsec_lapi_url }}' /etc/crowdsec/local_api_credentials.yaml 2>/dev/null; then
+          cscli lapi register \
+            --url {{ crowdsec_lapi_url }} \
+            --machine {{ crowdsec_machine_id }}
+        fi
+      args:
+        executable: /bin/bash
+      changed_when: false
+      notify: Restart CrowdSec
+
+    # cscli refuses to start agents until their machine entry is
+    # validated. We delegate to the Monitoring-Server so the agent role
+    # is self-completing — without this, every fresh enrolment needs a
+    # manual operator step on 10.10.40.35. Idempotent: re-validating an
+    # already-valid machine is a no-op (cscli returns 0 with a notice).
+    #
+    # The dynamic inventory script filters to one stack per run, so
+    # `groups['stack_monitoring']` is empty during a per-stack rollout.
+    # Register the LAPI host inline via add_host so delegate_to can find
+    # it; ssh_keys / become / user mirror the standard ansible.cfg setup.
+    - name: Register monitoring server inline (cross-stack delegate target)
+      add_host:
+        name: crowdsec-lapi-host
+        ansible_host: "{{ monitoring_server_ip }}"
+        ansible_user: debian
+        ansible_become: yes
+        groups: _crowdsec_lapi
+      changed_when: false
+
+    - name: Validate this agent on the central LAPI
+      delegate_to: crowdsec-lapi-host
+      shell: |
+        docker exec crowdsec cscli machines validate {{ crowdsec_machine_id }} 2>&1 || true
+      changed_when: false
+      notify: Restart CrowdSec
+
+    - name: Install per-stack CrowdSec collections
+      shell: |
+        cscli collections install {{ item }} 2>&1 || true
+      loop: "{{ crowdsec_collections }}"
+      changed_when: false
+      notify: Restart CrowdSec
+
+    - name: Render acquisition config (extra log sources)
+      template:
+        src: acquis.yaml.j2
+        dest: /etc/crowdsec/acquis.yaml
+        owner: root
+        group: root
+        mode: '0640'
+      notify: Restart CrowdSec
+      when: crowdsec_acquis_extra | length > 0
+
+    - name: Enable and start crowdsec
+      systemd:
+        name: crowdsec
+        state: started
+        enabled: yes
+        daemon_reload: yes

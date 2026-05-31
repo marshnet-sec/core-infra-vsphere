@@ -1,0 +1,15 @@
+---
+# roles/gitlab_runner/meta/main.yml
+galaxy_info:
+  author: Homelab
+  description: GitLab Runner with Docker executor, registered against the homelab GitLab instance.
+  license: MIT
+  min_ansible_version: "2.14"
+  platforms:
+    - name: Debian
+      versions: [bookworm, trixie]
+
+# Depends on `provisioner` for Docker. Not declared as a hard role
+# dependency so re-running this role alone (TAGS=gitlab_runner) doesn't
+# re-execute the entire provisioner role on every pass.
+dependencies: []

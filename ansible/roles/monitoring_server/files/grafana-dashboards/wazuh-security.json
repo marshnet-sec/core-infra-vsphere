@@ -1,0 +1,235 @@
+{
+  "uid": "wazuh-security",
+  "title": "Wazuh Security Events",
+  "description": "Security events and alerts from Wazuh SIEM via Elasticsearch",
+  "tags": ["wazuh", "security", "elasticsearch"],
+  "timezone": "browser",
+  "editable": true,
+  "graphTooltip": 1,
+  "refresh": "1m",
+  "time": { "from": "now-24h", "to": "now" },
+  "templating": { "list": [] },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Total Alerts (24h)",
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
+      "datasource": { "type": "elasticsearch", "uid": "Wazuh-Indexer" },
+      "targets": [{
+        "query": "*",
+        "metrics": [{ "type": "count", "id": "1" }],
+        "timeField": "timestamp",
+        "bucketAggs": []
+      }],
+      "fieldConfig": { "defaults": { "unit": "short", "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 100 }, { "color": "red", "value": 500 }] } } },
+      "options": { "colorMode": "background", "graphMode": "area", "textMode": "value" }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Critical Alerts",
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+      "datasource": { "type": "elasticsearch", "uid": "Wazuh-Indexer" },
+      "targets": [{
+        "query": "rule.level:>=12",
+        "metrics": [{ "type": "count", "id": "1" }],
+        "timeField": "timestamp",
+        "bucketAggs": []
+      }],
+      "fieldConfig": { "defaults": { "unit": "short", "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "red", "value": 1 }] } } },
+      "options": { "colorMode": "background", "graphMode": "none", "textMode": "value" }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Failed SSH Logins",
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
+      "datasource": { "type": "elasticsearch", "uid": "Wazuh-Indexer" },
+      "targets": [{
+        "query": "rule.id:5710 OR rule.id:5503 OR rule.id:5551",
+        "metrics": [{ "type": "count", "id": "1" }],
+        "timeField": "timestamp",
+        "bucketAggs": []
+      }],
+      "fieldConfig": { "defaults": { "unit": "short", "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 10 }, { "color": "red", "value": 50 }] } } },
+      "options": { "colorMode": "background", "graphMode": "area", "textMode": "value" }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "File Integrity Changes",
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
+      "datasource": { "type": "elasticsearch", "uid": "Wazuh-Indexer" },
+      "targets": [{
+        "query": "rule.groups:syscheck",
+        "metrics": [{ "type": "count", "id": "1" }],
+        "timeField": "timestamp",
+        "bucketAggs": []
+      }],
+      "fieldConfig": { "defaults": { "unit": "short", "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 10 }, { "color": "red", "value": 50 }] } } },
+      "options": { "colorMode": "background", "graphMode": "area", "textMode": "value" }
+    },
+    {
+      "id": 5,
+      "type": "row",
+      "title": "Alerts by Severity",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 4 }
+    },
+    {
+      "id": 6,
+      "type": "barchart",
+      "title": "Alerts by Severity Level",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 5 },
+      "datasource": { "type": "elasticsearch", "uid": "Wazuh-Indexer" },
+      "targets": [{
+        "query": "*",
+        "metrics": [{ "type": "count", "id": "1" }],
+        "timeField": "timestamp",
+        "bucketAggs": [
+          {
+            "type": "terms",
+            "field": "rule.level",
+            "id": "2",
+            "settings": { "size": "15", "order": "asc", "orderBy": "_term" }
+          }
+        ]
+      }],
+      "fieldConfig": { "defaults": { "unit": "short", "color": { "mode": "palette-classic" } } },
+      "options": { "xTickLabelRotation": 0, "barWidth": 0.8, "showValue": "auto" }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Alerts Over Time by Severity",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 5 },
+      "datasource": { "type": "elasticsearch", "uid": "Wazuh-Indexer" },
+      "targets": [{
+        "query": "*",
+        "metrics": [{ "type": "count", "id": "1" }],
+        "timeField": "timestamp",
+        "bucketAggs": [
+          {
+            "type": "terms",
+            "field": "rule.level",
+            "id": "3",
+            "settings": { "size": "5", "order": "desc", "orderBy": "1" }
+          },
+          {
+            "type": "date_histogram",
+            "field": "timestamp",
+            "id": "2",
+            "settings": { "interval": "auto" }
+          }
+        ]
+      }],
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "fillOpacity": 30, "lineWidth": 1, "stacking": { "mode": "normal" } } } }
+    },
+    {
+      "id": 8,
+      "type": "row",
+      "title": "Alert Details",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 13 }
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "Top 10 Alert Rules",
+      "gridPos": { "h": 10, "w": 24, "x": 0, "y": 14 },
+      "datasource": { "type": "elasticsearch", "uid": "Wazuh-Indexer" },
+      "targets": [{
+        "query": "*",
+        "metrics": [{ "type": "count", "id": "1" }],
+        "timeField": "timestamp",
+        "bucketAggs": [
+          {
+            "type": "terms",
+            "field": "rule.id",
+            "id": "2",
+            "settings": { "size": "10", "order": "desc", "orderBy": "1" }
+          },
+          {
+            "type": "terms",
+            "field": "rule.description.keyword",
+            "id": "3",
+            "settings": { "size": "1", "order": "desc", "orderBy": "1" }
+          }
+        ]
+      }],
+      "fieldConfig": { "defaults": { "unit": "short" } }
+    },
+    {
+      "id": 10,
+      "type": "row",
+      "title": "Recent Events Timeline",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 24 }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Security Events Timeline",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 25 },
+      "datasource": { "type": "elasticsearch", "uid": "Wazuh-Indexer" },
+      "targets": [{
+        "query": "*",
+        "metrics": [{ "type": "count", "id": "1" }],
+        "timeField": "timestamp",
+        "bucketAggs": [
+          {
+            "type": "terms",
+            "field": "agent.name",
+            "id": "3",
+            "settings": { "size": "10", "order": "desc", "orderBy": "1" }
+          },
+          {
+            "type": "date_histogram",
+            "field": "timestamp",
+            "id": "2",
+            "settings": { "interval": "auto" }
+          }
+        ]
+      }],
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "fillOpacity": 20, "lineWidth": 1, "stacking": { "mode": "normal" } } } }
+    },
+    {
+      "id": 12,
+      "type": "row",
+      "title": "Recent Alerts Log",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 33 }
+    },
+    {
+      "id": 13,
+      "type": "table",
+      "title": "Recent Security Events",
+      "gridPos": { "h": 10, "w": 24, "x": 0, "y": 34 },
+      "datasource": { "type": "elasticsearch", "uid": "Wazuh-Indexer" },
+      "targets": [{
+        "query": "*",
+        "metrics": [
+          { "type": "raw_data", "id": "1", "settings": { "size": "50" } }
+        ],
+        "timeField": "timestamp",
+        "bucketAggs": []
+      }],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "includeByName": {
+              "timestamp": true,
+              "agent.name": true,
+              "rule.level": true,
+              "rule.id": true,
+              "rule.description": true,
+              "rule.groups": true
+            }
+          }
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short" } },
+      "options": { "showHeader": true, "sortBy": [{ "displayName": "timestamp", "desc": true }] }
+    }
+  ],
+  "schemaVersion": 39,
+  "version": 1
+}

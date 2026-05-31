@@ -1,0 +1,75 @@
+---
+# roles/truenas_config/tasks/health.yml
+#
+# Read-only pool and disk verification. Fails loudly if the expected pool
+# is missing, degraded, or has the wrong number of disks.
+
+- name: Query pool list from TrueNAS API
+  uri:
+    url: "{{ truenas_api_url }}/pool"
+    method: GET
+    headers:
+      Authorization: "Bearer {{ truenas_api_key }}"
+    validate_certs: "{{ truenas_api_validate_certs }}"
+    status_code: 200
+  register: truenas_pools
+
+- name: Find the expected pool
+  set_fact:
+    truenas_target_pool: >-
+      {{
+        truenas_pools.json
+        | selectattr('name', 'equalto', truenas_expected_pool_name)
+        | list | first | default({})
+      }}
+
+- name: Assert expected pool exists
+  assert:
+    that:
+      - truenas_target_pool | length > 0
+    fail_msg: >-
+      Pool '{{ truenas_expected_pool_name }}' is not present on the host.
+      Has it been imported? Import the pool before running this playbook.
+
+- name: Assert pool is ONLINE (not DEGRADED/FAULTED)
+  assert:
+    that:
+      - truenas_target_pool.status == 'ONLINE'
+    fail_msg: >-
+      Pool '{{ truenas_expected_pool_name }}' is in state
+      '{{ truenas_target_pool.status }}'. Investigate before continuing.
+
+- name: Query disk list from TrueNAS API
+  uri:
+    url: "{{ truenas_api_url }}/disk"
+    method: GET
+    headers:
+      Authorization: "Bearer {{ truenas_api_key }}"
+    validate_certs: "{{ truenas_api_validate_certs }}"
+    status_code: 200
+  register: truenas_disks
+
+- name: Count disks matching expected model
+  set_fact:
+    truenas_matching_disks: >-
+      {{
+        truenas_disks.json
+        | selectattr('model', 'search', truenas_expected_disk_model)
+        | list
+      }}
+
+- name: Assert expected disk count
+  assert:
+    that:
+      - truenas_matching_disks | length == truenas_expected_disk_count
+    fail_msg: >-
+      Expected {{ truenas_expected_disk_count }} disks matching model
+      '{{ truenas_expected_disk_model }}', found {{ truenas_matching_disks | length }}.
+      Check your RDM mappings.
+
+- name: Summarise pool health
+  debug:
+    msg:
+      - "Pool:   {{ truenas_target_pool.name }} ({{ truenas_target_pool.status }})"
+      - "Disks:  {{ truenas_matching_disks | length }} × {{ truenas_expected_disk_model }}"
+      - "Size:   {{ (truenas_target_pool.size | int) // 1024 // 1024 // 1024 // 1024 }} TiB"

@@ -1,0 +1,14 @@
+# roles/devstack/handlers/main.yml
+---
+- name: Restart Docker
+  service:
+    name: docker
+    state: restarted
+
+- name: Reload shell profile
+  shell: "source {{ devstack_home }}/.bashrc"
+  become: yes
+  become_user: "{{ devstack_user }}"
+  args:
+    executable: /bin/bash
+  changed_when: false

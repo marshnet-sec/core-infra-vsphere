@@ -1,0 +1,51 @@
+---
+# roles/monitoring_client/tasks/main.yml
+
+- name: Include Node Exporter installation tasks (standalone binary)
+  import_tasks: node_exporter.yml
+  tags: [monitoring, node-exporter, setup]
+  when: not (monitoring_node_exporter_omnibus | bool)
+
+- name: Configure Omnibus-bundled Node Exporter to listen externally
+  import_tasks: node_exporter_omnibus.yml
+  tags: [monitoring, node-exporter, setup]
+  when: monitoring_node_exporter_omnibus | bool
+
+- name: Check if monitoring server (Wazuh Manager) is reachable
+  wait_for:
+    host: "{{ monitoring_server_ip }}"
+    port: "{{ wazuh_agent_port }}"
+    timeout: 5
+    state: started
+  register: monitoring_server_reachable
+  ignore_errors: true
+  changed_when: false
+  tags: [monitoring, wazuh-agent, cadvisor, backup-metrics]
+
+- name: Warn if monitoring server is not reachable
+  debug:
+    msg: "Monitoring server {{ monitoring_server_ip }}:{{ wazuh_agent_port }} is not reachable — skipping Wazuh agent setup"
+  when: monitoring_server_reachable.failed | default(false)
+  tags: [monitoring, wazuh-agent]
+
+- name: Include Wazuh Agent installation tasks
+  import_tasks: wazuh_agent.yml
+  tags: [monitoring, wazuh-agent]
+  when: not (monitoring_server_reachable.failed | default(false))
+
+- name: Include cAdvisor deployment tasks
+  import_tasks: cadvisor.yml
+  tags: [monitoring, cadvisor]
+  when: monitoring_has_docker | bool
+
+- name: Include Promtail installation tasks
+  import_tasks: promtail.yml
+  tags: [monitoring, promtail, logging]
+
+- name: Include backup metrics collector tasks
+  import_tasks: backup_metrics.yml
+  tags: [monitoring, backup-metrics]
+
+- name: Include firewall configuration tasks
+  import_tasks: firewall.yml
+  tags: [monitoring, firewall]

@@ -1,0 +1,87 @@
+# roles/common/tasks/main.yml
+---
+# Must run first: clone-from-template leaves the root partition at the
+# template's original size (swap sits after root so cloud-init/growroot
+# can't extend it). See resize-root.yml for the full explanation.
+
+- name: Ensure DNS is configured
+  copy:
+    content: |
+      {% for server in dns_servers %}
+      nameserver {{ server }}
+      {% endfor %}
+    dest: /etc/resolv.conf
+    mode: '0644'
+  become: yes
+  when: ansible_facts['dns']['nameservers'] | default([]) | length == 0
+
+- name: Clean stale apt cache from template
+  shell: |
+    rm -rf /var/lib/apt/lists/*
+    apt-get clean
+  become: yes
+  changed_when: false
+
+- name: Update apt cache and upgrade packages
+  apt:
+    update_cache: yes
+    upgrade: yes
+    cache_valid_time: 0
+  become: yes
+  register: apt_result
+  retries: 5
+  delay: 30
+  until: apt_result is success
+
+- name: Install common packages
+  apt:
+    name: "{{ common_packages }}"
+    state: present
+
+- name: Remove unused packages
+  apt:
+    autoremove: yes
+  become: yes
+
+- name: Grow root partition + filesystem to fill the VM disk
+  import_tasks: resize-root.yml
+  
+- name: Configure SSH
+  template:
+    src: sshd_config.j2
+    dest: /etc/ssh/sshd_config
+  notify: Restart SSH
+
+- name: Configure UFW
+  template:
+    src: ufw.j2
+    dest: /etc/default/ufw
+  notify: Reload UFW
+
+- name: Enable UFW
+  ufw:
+    state: enabled
+    policy: deny
+
+- name: Start ufw
+  service:
+    name: ufw
+    state: started
+    enabled: true
+
+- name: Allow SSH through UFW
+  ufw:
+    rule: allow
+    port: "{{ ssh_port | default(22) }}"
+    proto: tcp
+
+# Pull Vault PKI root into the system trust store (no-op if Vault is
+# unreachable or PKI hasn't been bootstrapped). Tagged so a targeted
+# rollout is just `make ansible STACK=all TAGS=internal_ca`.
+- name: Include internal CA trust tasks
+  include_tasks:
+    file: internal-ca.yml
+    apply:
+      tags: [internal_ca]
+  when: internal_ca_enabled | bool
+  tags: [internal_ca]

@@ -1,0 +1,81 @@
+---
+# roles/monitoring_server/tasks/grafana.yml — Deploy Grafana with provisioned dashboards and datasources
+
+- name: Create Grafana directories
+  file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0755'
+  loop:
+    - "{{ grafana_data_dir }}"
+    - "{{ monitoring_base_dir }}/config/grafana"
+    - "{{ monitoring_base_dir }}/config/grafana/provisioning"
+    - "{{ monitoring_base_dir }}/config/grafana/provisioning/datasources"
+    - "{{ monitoring_base_dir }}/config/grafana/provisioning/dashboards"
+    - "{{ monitoring_base_dir }}/config/grafana/dashboards"
+  become: yes
+
+- name: Set ownership on Grafana data directory (grafana user UID 472)
+  file:
+    path: "{{ grafana_data_dir }}"
+    owner: "472"
+    group: "472"
+    mode: '0755'
+  become: yes
+
+- name: Template Grafana datasources provisioning
+  template:
+    src: grafana/datasources.yml.j2
+    dest: "{{ monitoring_base_dir }}/config/grafana/provisioning/datasources/datasources.yml"
+    mode: '0644'
+  become: yes
+  notify: Restart Grafana
+
+- name: Template Grafana dashboard provisioning config
+  template:
+    src: grafana/dashboards.yml.j2
+    dest: "{{ monitoring_base_dir }}/config/grafana/provisioning/dashboards/dashboards.yml"
+    mode: '0644'
+  become: yes
+  notify: Restart Grafana
+
+- name: Copy Grafana dashboard JSON files
+  copy:
+    src: "grafana-dashboards/{{ item }}"
+    dest: "{{ monitoring_base_dir }}/config/grafana/dashboards/{{ item }}"
+    mode: '0644'
+  loop:
+    - node-exporter.json
+    - docker-overview.json
+    - service-uptime.json
+    - backup-status.json
+    - wazuh-security.json
+    - infrastructure-overview.json
+    - loki-logs.json
+  become: yes
+  notify: Restart Grafana
+
+- name: Ensure Grafana container is running (part of monitoring compose)
+  # Scope to grafana only — see prometheus.yml for rationale. --force-recreate
+  # is needed when this task runs under `--tags oidc` so the container picks
+  # up newly-rendered GF_AUTH_GENERIC_OAUTH_* env vars (Docker treats env
+  # changes as a config-hash change but only recreates on up -d --force).
+  shell: docker compose up -d --force-recreate grafana
+  args:
+    chdir: "{{ monitoring_base_dir }}"
+  become: yes
+  changed_when: false
+  tags: [oidc, config]
+
+- name: Wait for Grafana to be ready
+  # Initial DB migration on a fresh SQLite db is slow on this disk —
+  # observed >3 minutes for the first boot. WAL mode (set via env var in
+  # docker-compose) helps a lot but we still need a generous timeout here.
+  uri:
+    url: "http://localhost:{{ grafana_port }}/api/health"
+    method: GET
+    status_code: 200
+  register: grafana_health
+  retries: 60
+  delay: 5
+  until: grafana_health.status == 200

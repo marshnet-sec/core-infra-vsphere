@@ -1,0 +1,49 @@
+---
+# group_vars/stack_vault/main.yml
+# Variables for the Vault-Server stack (stack_vault group).
+
+# ── Monitoring client ──────────────────────────────────────────────────────────
+monitoring_has_docker: true
+monitoring_wazuh_groups: "default,vault"
+monitoring_fim_extra_paths:
+  # Audit FIM-watch the operator-managed material in /etc/vault.d (init.json
+  # + unseal.keys). Anybody touching these files is either the legitimate
+  # operator or an actor we want Wazuh to alert on.
+  - /etc/vault.d
+  - /opt/vault/config
+monitoring_log_extra_files:
+  - { format: "syslog", location: "/var/log/docker.log" }
+
+# ── Backup client ──────────────────────────────────────────────────────────────
+# Two things need protecting:
+#   1. The Raft storage dir — captures every secret + policy + auth method.
+#      A stopped-container snapshot would be perfect but we can't easily
+#      orchestrate that, so a `vault operator raft snapshot save` pre-hook
+#      writes a consistent snapshot file we can back up live.
+#   2. /etc/vault.d (init.json, unseal.keys) — without these the Raft
+#      backup is a useless brick. Mode 0640 root:vault is preserved by
+#      restic.
+backup_bucket:       "stack-vault"
+backup_timer_offset: "55"   # 01:55 daily — after keycloak (50)
+backup_paths:
+  - /opt/vault/snapshots
+  - /opt/vault/config
+  - /etc/vault.d
+
+# Pre-hook: take a Raft snapshot via the Vault CLI. Token comes from
+# /etc/vault.d/init.json on the VM (operator file). If Vault is sealed
+# the snapshot fails and we fall back to a raw filesystem copy of the
+# Raft dir — better than nothing, but operator should investigate.
+backup_pre_hook: >-
+  /bin/sh -c '
+    if [ -r /etc/vault.d/init.json ]; then
+      VAULT_TOKEN=$(python3 -c "import json;print(json.load(open(\"/etc/vault.d/init.json\"))[\"root_token\"])");
+      VAULT_ADDR=http://127.0.0.1:8200 VAULT_TOKEN=$VAULT_TOKEN \
+        vault operator raft snapshot save /opt/vault/snapshots/vault-$(date +%%Y%%m%%d-%%H%%M%%S).snap || true;
+      ls -1tr /opt/vault/snapshots/vault-*.snap 2>/dev/null | head -n -7 | xargs -r rm -f;
+    fi
+  '
+
+backup_excludes:
+  # Live Raft files are not portable mid-write; rely on the snapshot pre-hook.
+  - /opt/vault/data

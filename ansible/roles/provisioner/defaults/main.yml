@@ -1,0 +1,55 @@
+# roles/provisioner/defaults/main.yml
+# Default values — override via group_vars/provisioner/main.yml
+---
+provisioner_user:  debian
+provisioner_group: debian
+provisioner_home:  "/home/{{ provisioner_user }}"
+
+# Tool versions — defaults here, overridden by group_vars/all/main.yml
+# which reads from versions.env via the Makefile.
+terraform_version:       "1.9.8"
+ansible_install_version: "2.20.2"
+packer_version:          "latest"
+govc_version:            "0.52.0"
+tfenv_root:              "/opt/tfenv"
+
+# Ansible pip packages — uses ansible_install_version from group_vars
+ansible_pip_packages:
+  - "ansible-core=={{ ansible_install_version }}"
+  - ansible-lint
+
+# Python tooling
+python_packages:
+  - python3
+  - python3-pip
+  - python3-venv
+  - python3-setuptools
+
+# Provisioner-specific packages (beyond common)
+provisioner_packages:
+  - sshpass
+  - gnupg
+  - apt-transport-https
+  - ca-certificates
+  - rsync
+  - tmux
+  - tree
+  - dnsutils
+  - iputils-ping
+  - openssh-client
+  - make
+  - gcc
+  - libffi-dev
+  - libssl-dev
+
+# Docker
+install_docker: true
+
+# govc (VMware CLI)
+install_govc: true
+
+# Project workspace
+provisioner_workspace: "{{ provisioner_home }}/projects"
+
+# SSH
+ssh_port: 22

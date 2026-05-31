@@ -1,0 +1,17 @@
+---
+# roles/caddy/handlers/main.yml
+
+- name: Restart Caddy stack
+  shell: >
+    docker compose -f {{ caddy_compose_dir }}/docker-compose.yml down &&
+    docker compose -f {{ caddy_compose_dir }}/docker-compose.yml up -d
+  become: yes
+
+- name: Reload Caddy config
+  # `caddy reload` inside the container reads /etc/caddy/Caddyfile, but
+  # Ansible's template module creates a new inode (atomic rename) even with
+  # unsafe_writes: yes under become/sudo. The container's bind mount holds
+  # the old inode, so reload reads stale content. A container restart
+  # re-resolves the path to the current inode, picking up the new file.
+  shell: docker restart caddy
+  become: yes

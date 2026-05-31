@@ -1,0 +1,20 @@
+---
+# group_vars/stack_monitoring/main.yml
+# Variables for the Monitoring-Server stack (stack_monitoring group).
+
+# ── Monitoring client (this VM monitors itself) ──────────────────────────────
+monitoring_has_docker: true
+monitoring_wazuh_groups: "default,monitoring"
+monitoring_fim_extra_paths:
+  - /opt/monitoring/config
+  - /opt/wazuh/config
+
+monitoring_log_extra_files:
+  - { format: "syslog", location: "/var/log/docker.log" }
+
+# ── Backup client ────────────────────────────────────────────────────────────
+backup_bucket:       "stack-monitoring"
+backup_timer_offset: "35"    # 01:35 daily
+backup_paths:
+  - /opt/monitoring/config
+  - /opt/wazuh/config

@@ -1,0 +1,36 @@
+---
+# roles/truenas_config/tasks/preflight.yml
+#
+# Verify we can reach the TrueNAS API and the host identifies as SCALE.
+# Nothing downstream runs if these checks fail.
+
+- name: Check TrueNAS API reachability
+  uri:
+    url: "{{ truenas_api_url }}/system/info"
+    method: GET
+    headers:
+      Authorization: "Bearer {{ truenas_api_key }}"
+    validate_certs: "{{ truenas_api_validate_certs }}"
+    status_code: 200
+    timeout: 10
+  register: truenas_system_info
+  retries: 3
+  delay: 5
+  until: truenas_system_info.status == 200
+
+- name: Record TrueNAS version and hostname
+  set_fact:
+    truenas_version: "{{ truenas_system_info.json.version }}"
+    truenas_hostname: "{{ truenas_system_info.json.hostname }}"
+
+- name: Show TrueNAS identity
+  debug:
+    msg: "Connected to {{ truenas_hostname }} running {{ truenas_version }}"
+
+- name: Assert we are running SCALE, not CORE
+  assert:
+    that:
+      - "'SCALE' in truenas_version or 'TrueNAS-SCALE' in truenas_version"
+    fail_msg: >-
+      This playbook targets TrueNAS SCALE. The host reports version
+      "{{ truenas_version }}" which looks like CORE. Migrate to SCALE first.

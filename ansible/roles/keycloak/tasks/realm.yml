@@ -1,0 +1,17 @@
+# roles/keycloak/tasks/realm.yml
+# Render the realm bootstrap JSON. Keycloak imports this on first boot via
+# `start --import-realm` (see compose.yml). On subsequent boots the import is
+# a no-op — the realm already exists — so editing this template and re-running
+# the playbook WILL NOT update clients/users in a running Keycloak. Use the
+# admin UI or kcadm.sh for ongoing changes; the template stays the canonical
+# bootstrap reference and covers disaster recovery (fresh VM, empty DB).
+---
+- name: Render realm bootstrap JSON
+  template:
+    src: homelab-realm.json.j2
+    dest: "{{ keycloak_import_dir }}/{{ keycloak_realm_name }}-realm.json"
+    owner: '1000'
+    group: '1000'
+    mode: '0640'
+  become: yes
+  notify: Restart Keycloak stack

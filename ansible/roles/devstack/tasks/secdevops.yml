@@ -1,0 +1,59 @@
+# roles/devstack/tasks/secdevops.yml
+# Installs SecDevOps security scanning and hardening tools
+---
+- name: Install SecDevOps system packages
+  apt:
+    name: "{{ secdevops_packages }}"
+    state: present
+  become: yes
+
+- name: Install SecDevOps Python tools in virtualenv
+  pip:
+    name: "{{ secdevops_pip_packages }}"
+    virtualenv: "{{ devstack_home }}/.secdevops-venv"
+    virtualenv_command: python3 -m venv
+    state: present
+  become: yes
+  become_user: "{{ devstack_user }}"
+
+- name: Create symlinks for SecDevOps Python tool binaries
+  file:
+    src: "{{ devstack_home }}/.secdevops-venv/bin/{{ item }}"
+    dest: "/usr/local/bin/{{ item }}"
+    state: link
+    force: yes
+  loop:
+    - semgrep
+    - checkov
+    - detect-secrets
+  become: yes
+
+- name: Enable and start ClamAV freshclam service
+  service:
+    name: clamav-freshclam
+    state: started
+    enabled: yes
+  become: yes
+
+- name: Check if AIDE database exists
+  stat:
+    path: /var/lib/aide/aide.db
+  register: aide_db_check
+  become: yes
+
+- name: Initialize AIDE database
+  command: aideinit
+  become: yes
+  when: not aide_db_check.stat.exists
+  failed_when: false
+
+- name: Verify nmap installation
+  command: nmap --version
+  register: nmap_version_check
+  changed_when: false
+
+- name: Display SecDevOps tool versions
+  debug:
+    msg:
+      - "{{ nmap_version_check.stdout_lines[0] }}"
+      - "SecDevOps tools installed: nmap, nikto, lynis, rkhunter, clamav, aide, fail2ban, semgrep, checkov, detect-secrets"

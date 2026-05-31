@@ -1,0 +1,13 @@
+---
+# keycloak.yml — Configure the Keycloak-Server (Docker Compose: Keycloak 26 +
+# Postgres 16). Identity provider for all Phase 1 SSO consumers (GitLab,
+# Nextcloud, Grafana, MinIO console).
+- name: Configure Keycloak Server
+  hosts: stack_keycloak
+  become: true
+  roles:
+    - common
+    - keycloak
+    - monitoring_client
+    - crowdsec_agent
+    - backup_client

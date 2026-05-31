@@ -1,0 +1,29 @@
+# roles/keycloak/tasks/directories.yml
+# Keycloak container runs as UID 1000 (non-root, unprivileged). Postgres 16
+# container runs as UID 70 (alpine) but initdb chowns the data dir itself on
+# first boot, so leave {{ keycloak_db_dir }} owned by root:root.
+---
+- name: Create Keycloak base and host directories
+  file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0755'
+  loop:
+    - "{{ keycloak_base_dir }}"
+    - "{{ keycloak_db_dir }}"
+    - "{{ keycloak_db_dump_dir }}"
+  become: yes
+
+# Realm import files and the runtime data dir (transaction logs, cached
+# themes/JARs) are both read/written by the keycloak container as UID 1000.
+- name: Create Keycloak UID-1000 directories (import + data)
+  file:
+    path: "{{ item }}"
+    state: directory
+    owner: '1000'
+    group: '1000'
+    mode: '0755'
+  loop:
+    - "{{ keycloak_import_dir }}"
+    - "{{ keycloak_data_dir }}"
+  become: yes

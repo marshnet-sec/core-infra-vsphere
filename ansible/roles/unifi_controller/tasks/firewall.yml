@@ -1,0 +1,15 @@
+# roles/unifi_controller/tasks/firewall.yml
+---
+- name: Open firewall ports for UniFi services
+  ufw:
+    rule: allow
+    port: "{{ item.port | string }}"
+    proto: "{{ item.proto }}"
+    comment: "{{ item.comment }}"
+  loop: "{{ unifi_firewall_ports }}"
+  become: yes
+
+- name: Reload UFW
+  ufw:
+    state: reloaded
+  become: yes

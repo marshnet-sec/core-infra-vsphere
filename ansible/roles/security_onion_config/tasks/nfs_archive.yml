@@ -1,0 +1,26 @@
+---
+# roles/security_onion_config/tasks/nfs_archive.yml
+# OPTIONAL cold-PCAP archive mount — disabled by default.
+# Enable by setting so_nfs_archive_enabled=true in group_vars AND creating
+# the matching export on TrueNAS (see truenas-config.md).
+
+- name: Install NFS client
+  dnf:
+    name: nfs-utils
+    state: present
+
+- name: Ensure mount point exists
+  file:
+    path: "{{ so_nfs_archive_mount_point }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Mount the NFS archive share (persistent)
+  ansible.posix.mount:
+    path: "{{ so_nfs_archive_mount_point }}"
+    src: "{{ so_nfs_archive_server }}:{{ so_nfs_archive_export }}"
+    fstype: nfs
+    opts: "{{ so_nfs_archive_options }}"
+    state: mounted

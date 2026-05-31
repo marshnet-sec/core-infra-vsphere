@@ -1,0 +1,44 @@
+# Managed by Ansible — do not edit manually.
+# HashiCorp Vault, single-node, integrated Raft storage. Vault listens
+# HTTP-only on the internal VLAN; TLS terminates at Caddy on the
+# Provisioner. The container needs IPC_LOCK + SETFCAP for mlock-style
+# memory protection (`disable_mlock = true` in vault.hcl works around
+# the kernel-level lockable-memory cap, but the cap is still required
+# for Vault to start cleanly).
+
+services:
+  vault:
+    image: {{ vault_image }}
+    container_name: vault
+    restart: unless-stopped
+    cap_add:
+      - IPC_LOCK
+      - SETFCAP
+    command: ["vault", "server", "-config=/vault/config/vault.hcl"]
+    environment:
+      VAULT_ADDR:        "http://127.0.0.1:{{ vault_http_port }}"
+      VAULT_API_ADDR:    "{{ vault_api_addr }}"
+      VAULT_CLUSTER_ADDR: "{{ vault_cluster_addr }}"
+      TZ: {{ timezone }}
+    volumes:
+      - {{ vault_config_dir }}:/vault/config:ro
+      - {{ vault_data_dir }}:/vault/file
+      - {{ vault_logs_dir }}:/vault/logs
+    ports:
+      - "{{ vault_http_port }}:{{ vault_http_port }}"
+      - "{{ vault_cluster_port }}:{{ vault_cluster_port }}"
+    networks:
+      - vault
+    healthcheck:
+      # `?standbyok=true&sealedcode=200&uninitcode=200` — Docker should mark
+      # this container "healthy" even when sealed/uninitialised. Operator
+      # promotes via `vault operator init` / unseal; the container is fine.
+      test: ["CMD-SHELL", "wget -q -O- 'http://127.0.0.1:{{ vault_http_port }}/v1/sys/health?standbyok=true&sealedcode=200&uninitcode=200' >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+networks:
+  vault:
+    name: {{ docker_network_name }}
+    driver: bridge

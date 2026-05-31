@@ -1,0 +1,190 @@
+#!/bin/bash
+#===============================================================================
+# packer.sh — Packer build wrapper (consolidated from packer_wrapper.sh)
+# Usage:
+#   packer.sh --action <validate|build|list> --profile <debian12|debian13>
+#
+# Environment variables required for build:
+#   VSPHERE_PASSWORD     vCenter password
+#   TEMPLATE_PASSWORD    debian user password for the template
+#===============================================================================
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+INFRA_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+PACKER_DIR="${INFRA_ROOT}/packer"
+PROFILES_DIR="${PACKER_DIR}/configs/profiles"
+LOG_DIR="${INFRA_ROOT}/outputs/logs"
+SSH_KEY_DIR="${INFRA_ROOT}/outputs/ssh_keys"
+
+# ── Colours ────────────────────────────────────────────────────────────────────
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+NC='\033[0m'
+
+log_info()  { echo -e "${GREEN}[INFO]${NC}  $*"; }
+log_warn()  { echo -e "${YELLOW}[WARN]${NC}  $*"; }
+log_error() { echo -e "${RED}[ERROR]${NC} $*" >&2; }
+
+mkdir -p "$LOG_DIR" "$SSH_KEY_DIR"
+chmod 700 "$SSH_KEY_DIR"
+
+# ── Argument parsing ───────────────────────────────────────────────────────────
+ACTION=""
+PROFILE=""
+DEBUG=false
+
+usage() {
+    cat << EOF
+Usage: $0 --action <validate|build|list> --profile <debian12|debian13>
+
+Actions:
+  validate    Validate the packer configuration (no build)
+  build       Build the VM template
+  list        List available profiles
+
+Options:
+  --action <action>    Required (unless using 'list')
+  --profile <name>     Profile to use: debian12, debian13
+  --debug              Enable PACKER_LOG=1 verbose output
+  -h, --help           Show this help
+
+Environment variables required for 'build':
+  VSPHERE_PASSWORD     vCenter password
+  TEMPLATE_PASSWORD    debian user password in the built template
+
+Examples:
+  $0 --action validate --profile debian13
+  $0 --action build    --profile debian13
+  $0 --action list
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --action)  ACTION="$2";  shift 2 ;;
+        --profile) PROFILE="$2"; shift 2 ;;
+        --debug)   DEBUG=true;   shift   ;;
+        -h|--help) usage; exit 0          ;;
+        *) log_error "Unknown argument: $1"; usage; exit 1 ;;
+    esac
+done
+
+# ── List profiles ──────────────────────────────────────────────────────────────
+list_profiles() {
+    echo "Available Profiles:"
+    echo "==================="
+    for f in "${PROFILES_DIR}"/*.pkrvars.json; do
+        [ -f "$f" ] || continue
+        name=$(basename "$f" .pkrvars.json)
+        version=$(jq -r '.iso_version // "unknown"' "$f")
+        echo "  - $name  (Debian $version)"
+    done
+}
+
+if [ "$ACTION" = "list" ] || ( [ -z "$ACTION" ] && [ -z "$PROFILE" ] ); then
+    list_profiles
+    exit 0
+fi
+
+# ── Validate required args ─────────────────────────────────────────────────────
+if [ -z "$ACTION" ] || [ -z "$PROFILE" ]; then
+    log_error "--action and --profile are required."
+    usage
+    exit 1
+fi
+
+PROFILE_FILE="${PROFILES_DIR}/${PROFILE}.pkrvars.json"
+if [ ! -f "$PROFILE_FILE" ]; then
+    log_error "Profile not found: $PROFILE"
+    list_profiles
+    exit 1
+fi
+
+TIMESTAMP=$(date +%Y%m%d_%H%M%S)
+LOG_FILE="${LOG_DIR}/packer-${PROFILE}-${ACTION}-${TIMESTAMP}.log"
+
+log_info "Action:  $ACTION"
+log_info "Profile: $PROFILE"
+log_info "Log:     $LOG_FILE"
+
+cd "$PACKER_DIR"
+
+# ── Init plugins ───────────────────────────────────────────────────────────────
+log_info "Initialising Packer plugins..."
+packer init packer.pkr.hcl
+
+# ── Build args ─────────────────────────────────────────────────────────────────
+PACKER_ARGS=(
+    "-var-file=${PROFILE_FILE}"
+)
+
+if [ "$ACTION" = "validate" ]; then
+    log_info "Validating configuration..."
+    if packer validate "${PACKER_ARGS[@]}" packer.pkr.hcl; then
+        log_info "Configuration is valid."
+    else
+        log_error "Validation failed."
+        exit 1
+    fi
+    exit 0
+fi
+
+# ── Build ──────────────────────────────────────────────────────────────────────
+if [ "$ACTION" = "build" ]; then
+    # Require credentials
+    if [ -z "${VSPHERE_PASSWORD:-}" ]; then
+        log_error "VSPHERE_PASSWORD environment variable is not set."
+        exit 1
+    fi
+    if [ -z "${TEMPLATE_PASSWORD:-}" ]; then
+        log_error "TEMPLATE_PASSWORD environment variable is not set."
+        exit 1
+    fi
+
+    PACKER_ARGS+=(
+        "-var" "vcenter_password=${VSPHERE_PASSWORD}"
+        "-var" "ssh_password=${TEMPLATE_PASSWORD}"
+        "-only=${PROFILE}.*"
+    )
+
+    if [ "$DEBUG" = true ]; then
+        export PACKER_LOG=1
+        export PACKER_LOG_PATH="$LOG_FILE"
+        log_info "Debug mode enabled — verbose log: $LOG_FILE"
+    fi
+
+    log_info "Building template (15-30 minutes)..."
+    if packer build -force "${PACKER_ARGS[@]}" packer.pkr.hcl 2>&1 | tee "$LOG_FILE"; then
+        log_info "Build completed successfully!"
+        log_info "Log: $LOG_FILE"
+
+        # Copy SSH keys generated by Packer into the infra ssh_keys directory
+        PACKER_SSH_OUT="${INFRA_ROOT}/outputs/ssh_keys"
+        if [ -d "$PACKER_SSH_OUT" ]; then
+            log_info "Copying Ansible SSH keys to: ${INFRA_ROOT}/ansible/inventory/ssh_keys/"
+            mkdir -p "${INFRA_ROOT}/ansible/inventory/ssh_keys"
+            # Latest key pair is identified by latest_state_id.txt
+            if [ -f "${PACKER_SSH_OUT}/latest_state_id.txt" ]; then
+                STATE_ID=$(cat "${PACKER_SSH_OUT}/latest_state_id.txt")
+                PRIV="${PACKER_SSH_OUT}/${PROFILE}-id_${STATE_ID}"
+                PUB="${PRIV}.pub"
+                [ -f "$PRIV" ] && cp "$PRIV" "${INFRA_ROOT}/ansible/inventory/ssh_keys/vsphere_ansible_key"
+                [ -f "$PUB"  ] && cp "$PUB"  "${INFRA_ROOT}/ansible/inventory/ssh_keys/vsphere_ansible_key.pub"
+                chmod 600 "${INFRA_ROOT}/ansible/inventory/ssh_keys/vsphere_ansible_key"
+                chmod 644 "${INFRA_ROOT}/ansible/inventory/ssh_keys/vsphere_ansible_key.pub"
+                log_info "SSH keys installed for Ansible use."
+            fi
+        fi
+    else
+        log_error "Build failed. Check log: $LOG_FILE"
+        exit 1
+    fi
+    exit 0
+fi
+
+log_error "Unknown action: $ACTION"
+usage
+exit 1

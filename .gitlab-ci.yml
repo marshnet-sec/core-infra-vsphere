@@ -1,0 +1,238 @@
+# .gitlab-ci.yml — Homelab homelab infrastructure pipeline
+#
+# Runs on the self-hosted GitLab Runner co-located on the Provisioner VM
+# (ansible/roles/gitlab_runner). Auth to Vault is per-job via the
+# `id_tokens:` block — no static secrets in CI variables.
+#
+# Pipeline stages:
+#   lint     →  tflint, ansible-lint, yamllint           (always; fast)
+#   validate →  terraform validate, packer validate      (always)
+#   plan     →  per-stack `terraform plan`               (MR + main + scheduled)
+#   apply    →  per-stack `terraform apply`              (manual gate, main only)
+#
+# Job/runner targeting:
+#   tags: [self-hosted, infra]   ← matches the runner registered by
+#                                   ansible/roles/gitlab_runner. Public
+#                                   shared runners cannot reach the LAN
+#                                   so this tag list is mandatory.
+#
+# Vault JWT auth model:
+#   `infra-readonly` role — used by lint/validate/plan
+#   `infra-admin`    role — used by apply (main branch only, manual)
+#   See ansible/roles/vault/tasks/gitlab_jwt.yml for the role definitions.
+#
+# Brownfield safety:
+#   On the very first pipeline run, Vault JWT auth may not yet be
+#   bootstrapped — that's fine: the lint/validate stages do not need
+#   Vault. Plan/apply will fail loudly until the operator has run
+#   `make vault-bootstrap-gitlab-jwt` once.
+
+# ─── Global defaults ─────────────────────────────────────────────────────────
+default:
+  tags: [self-hosted, infra]
+  # Pull policy mirrors the runner's default — don't re-pull stable images.
+  image: alpine:3.20
+  # Fail fast: 30 min job ceiling. Most stages finish well under 5 min.
+  timeout: 30 minutes
+  before_script:
+    - apk add --no-cache bash curl jq
+
+variables:
+  # vault_gitlab_jwt_issuer in the Vault role MUST match this URL.
+  VAULT_ADDR: "https://vault.int.example.com"
+  # Where the runner clones repos (matches gitlab_runner_builds_dir).
+  GIT_DEPTH: "5"
+  GIT_STRATEGY: clone
+  # Pin tool versions in the pipeline so the same image-less runner uses
+  # the same binary every time. Bump in lockstep with versions.env.
+  TF_VERSION: "1.9.8"
+  ANSIBLE_LINT_VERSION: "24.7.0"
+  TFLINT_VERSION: "0.53.0"
+
+stages:
+  - lint
+  - validate
+  - plan
+  - apply
+
+# ─── Reusable: hydrate VAULT_TOKEN from CI_JOB_JWT ───────────────────────────
+.vault_login: &vault_login
+  - |
+    set -euo pipefail
+    apk add --no-cache curl jq >/dev/null
+    VAULT_TOKEN=$(curl -fsSL --request POST \
+      --data "{\"jwt\":\"${VAULT_JWT}\",\"role\":\"${VAULT_ROLE:-infra-readonly}\"}" \
+      "${VAULT_ADDR}/v1/auth/jwt/login" | jq -r .auth.client_token)
+    if [ -z "${VAULT_TOKEN}" ] || [ "${VAULT_TOKEN}" = "null" ]; then
+      echo "Vault JWT login failed — has 'make vault-bootstrap-gitlab-jwt' been run?" >&2
+      exit 1
+    fi
+    export VAULT_TOKEN
+    # Hydrate the same env vars the Makefile / Ansible roles expect, by
+    # mirroring `make vault-export`. Each KV here is a separate Vault read.
+    export TF_VAR_gbl_vsphere_password=$(curl -fsSL \
+      -H "X-Vault-Token: ${VAULT_TOKEN}" \
+      "${VAULT_ADDR}/v1/secret/data/infra/vsphere" | jq -r .data.data.password)
+
+# ─── Lint ────────────────────────────────────────────────────────────────────
+# Runs on every pipeline. No Vault auth required — purely static checks.
+
+lint:terraform:
+  stage: lint
+  image: ghcr.io/terraform-linters/tflint-bundle:v${TFLINT_VERSION}
+  before_script: []   # base image already has tflint
+  script:
+    - tflint --init
+    - |
+      set -e
+      for stack in terraform/stacks/*/; do
+        # _shared is a symlink target, not a stack
+        [ "$(basename "$stack")" = "_shared" ] && continue
+        echo "== tflint $stack"
+        (cd "$stack" && tflint --recursive)
+      done
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+
+lint:ansible:
+  stage: lint
+  image: registry.gitlab.com/pipeline-components/ansible-lint:latest
+  before_script: []
+  script:
+    - ansible-lint ansible/playbooks/ ansible/roles/
+  allow_failure: true   # warnings don't block; review them in the report
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "main"
+
+lint:yaml:
+  stage: lint
+  image: cytopia/yamllint:latest
+  before_script: []
+  script:
+    - 'yamllint -d "{extends: relaxed, rules: {line-length: {max: 200}}}" ansible/ .gitlab-ci.yml'
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "main"
+
+# ─── Validate ───────────────────────────────────────────────────────────────
+# `terraform validate` per stack + `packer validate`. Catches syntax and
+# provider-schema errors before plan. Vault not required (no real values).
+
+.tf_image: &tf_image
+  image: hashicorp/terraform:${TF_VERSION}
+
+validate:terraform:
+  <<: *tf_image
+  stage: validate
+  before_script: []
+  script:
+    - apk add --no-cache bash
+    - |
+      set -e
+      for stack in terraform/stacks/*/; do
+        [ "$(basename "$stack")" = "_shared" ] && continue
+        echo "== terraform validate $stack"
+        (cd "$stack" && terraform init -backend=false -input=false && terraform validate)
+      done
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "main"
+
+validate:packer:
+  stage: validate
+  image: hashicorp/packer:1.11.2
+  before_script: []
+  script:
+    - cd packer
+    - packer init packer.pkr.hcl
+    - packer validate -var-file=configs/profiles/debian13.pkrvars.json packer.pkr.hcl
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: [packer/**/*]
+    - if: $CI_COMMIT_BRANCH == "main"
+      changes: [packer/**/*]
+
+# ─── Plan ────────────────────────────────────────────────────────────────────
+# Per-stack `terraform plan`. Posts the plan summary back to the MR via
+# the GitLab API on MR pipelines; on schedules, opens a drift-detection
+# issue if any plan reports a non-zero diff.
+#
+# State backend currently still LOCAL (Future Work §6 in DOCUMENTATION.md
+# tracks the move to MinIO/S3). Until that lands, the runner reads from
+# /opt/gitlab-runner/builds — which means the FIRST CI plan run after a
+# fresh runner install will not match operator-side state. Operator runs
+# `make backup-states-remote` after each manual deploy to keep them in
+# sync; CI does NOT push state back.
+#
+# Each plan job is parallel: declare the stack via the matrix so adding
+# a new stack is one line.
+
+.plan_template:
+  <<: *tf_image
+  stage: plan
+  id_tokens:
+    VAULT_JWT:
+      aud: "${VAULT_ADDR}"
+  variables:
+    VAULT_ROLE: "infra-readonly"
+  before_script:
+    - *vault_login
+  script:
+    - cd terraform/stacks/${STACK}
+    - terraform init -input=false
+    - terraform plan -input=false -var-file=environments/production.tfvars -out=tfplan.bin
+    - terraform show -no-color tfplan.bin > tfplan.txt
+    - head -200 tfplan.txt
+  artifacts:
+    paths:
+      - terraform/stacks/${STACK}/tfplan.bin
+      - terraform/stacks/${STACK}/tfplan.txt
+    expire_in: 1 week
+    when: always
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+
+plan:dev:       { extends: .plan_template, variables: { STACK: dev,       VAULT_ROLE: infra-readonly } }
+plan:gitlab:    { extends: .plan_template, variables: { STACK: gitlab,    VAULT_ROLE: infra-readonly } }
+plan:keycloak:  { extends: .plan_template, variables: { STACK: keycloak,  VAULT_ROLE: infra-readonly } }
+plan:nextcloud: { extends: .plan_template, variables: { STACK: nextcloud, VAULT_ROLE: infra-readonly } }
+plan:unifi:     { extends: .plan_template, variables: { STACK: unifi,     VAULT_ROLE: infra-readonly } }
+
+# ─── Apply ───────────────────────────────────────────────────────────────────
+# MANUAL gate. Only runs on `main`. Picks up the tfplan.bin artifact from
+# the matching plan:<stack> job (so the apply's plan is the one a human
+# already reviewed in the MR / scheduled job).
+#
+# Token role: infra-admin (write). Bound to ref=main + ref_type=branch
+# in the Vault JWT role definition; an attacker who pivoted into a
+# pipeline on a non-main branch would not be able to mint this token.
+
+.apply_template:
+  <<: *tf_image
+  stage: apply
+  id_tokens:
+    VAULT_JWT:
+      aud: "${VAULT_ADDR}"
+  variables:
+    VAULT_ROLE: "infra-admin"
+  before_script:
+    - *vault_login
+  script:
+    - cd terraform/stacks/${STACK}
+    - test -f tfplan.bin || { echo "no plan artifact — re-run plan:${STACK} first"; exit 2; }
+    - terraform init -input=false
+    - terraform apply -input=false -auto-approve tfplan.bin
+  when: manual
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+
+apply:dev:       { extends: .apply_template, needs: [plan:dev],       variables: { STACK: dev,       VAULT_ROLE: infra-admin } }
+apply:gitlab:    { extends: .apply_template, needs: [plan:gitlab],    variables: { STACK: gitlab,    VAULT_ROLE: infra-admin } }
+apply:keycloak:  { extends: .apply_template, needs: [plan:keycloak],  variables: { STACK: keycloak,  VAULT_ROLE: infra-admin } }
+apply:nextcloud: { extends: .apply_template, needs: [plan:nextcloud], variables: { STACK: nextcloud, VAULT_ROLE: infra-admin } }
+apply:unifi:     { extends: .apply_template, needs: [plan:unifi],     variables: { STACK: unifi,     VAULT_ROLE: infra-admin } }

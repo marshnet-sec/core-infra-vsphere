@@ -1,0 +1,21 @@
+---
+# oauth2_proxy base dir holds the compose file; secrets dir holds the
+# auto-generated cookie secrets (one file per service). Secrets dir is
+# 0700 so only root can list it — cookie secrets never leave the host.
+- name: Create oauth2-proxy base directory
+  file:
+    path: "{{ oauth2_proxy_base_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0750'
+  become: yes
+
+- name: Create oauth2-proxy secrets directory (0700 root)
+  file:
+    path: "{{ oauth2_proxy_secrets_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+  become: yes

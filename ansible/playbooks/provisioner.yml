@@ -1,0 +1,39 @@
+---
+# provisioner.yml — Configure the Core-Provisioner VM
+- name: Configure Provisioner-Server
+  hosts: stack_provisioner
+  become: true
+  pre_tasks:
+    # Apply the oauth2_proxy kill switch BEFORE any role renders its
+    # templates. If `oauth2_proxy_enabled: false` in forward_auth.yml,
+    # override the service list to empty — the Caddy template will
+    # render without forward_auth blocks, and the oauth2_proxy role
+    # will tear down every container. This is the emergency-off path
+    # when Keycloak is unreachable.
+    - name: Apply oauth2_proxy global kill switch
+      set_fact:
+        forward_auth_services: []
+      when: not (oauth2_proxy_enabled | default(true) | bool)
+      # Must apply under --tags forward_auth too — otherwise a kill-switch
+      # flip wouldn't take effect when re-run via `make enable-forward-auth`.
+      tags: [forward_auth, always]
+  roles:
+    - common
+    - provisioner
+    - role: caddy
+      when: install_caddy | bool
+    # oauth2_proxy must come AFTER caddy: caddy creates the Docker
+    # network that oauth2-proxy containers join. If the forward_auth
+    # list is empty (default on a fresh provisioner), the role's compose
+    # file ends up empty too and no containers run.
+    - role: oauth2_proxy
+      when: install_caddy | bool
+    - monitoring_client
+    - crowdsec_agent
+    - backup_client
+    # GitLab Runner — co-located on the Provisioner. Default off (no-ops if
+    # GITLAB_RUNNER_AUTH_TOKEN is unset in secrets.env). Greenfield order:
+    # provisioner stack → gitlab stack → mint runner token in GitLab UI →
+    # `make ansible STACK=provisioner TAGS=gitlab_runner`.
+    # See docs/runbooks/gitlab-runner.md.
+    - gitlab_runner

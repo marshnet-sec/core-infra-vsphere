@@ -1,0 +1,25 @@
+---
+# security-onion.yml — Post-install configuration for Security Onion 2.4
+#
+# Security Onion is installed manually from its ISO (see
+# docs/runbooks/security-onion-server.md). This playbook layers our infra
+# conventions on top: Prometheus node_exporter, Wazuh agent, Keycloak
+# SSO wiring, and (optional) NFS archive mount.
+#
+# Usage:
+#   make deploy-security-onion          # first run + re-runs
+#   make enable-sso  STACK=security_onion
+#   make disable-sso STACK=security_onion
+#
+# Tag subsets:
+#   --tags monitoring     node_exporter + wazuh agent only
+#   --tags oidc           SSO pillar only (used by enable-sso / disable-sso)
+#   --tags firewall       so-allow entries only
+#   --tags nfs            optional NFS archive mount only
+
+- name: Configure Security Onion host (post-install)
+  hosts: stack_security_onion
+  become: true
+  gather_facts: true
+  roles:
+    - security_onion_config

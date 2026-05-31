@@ -1,0 +1,47 @@
+# Terraform
+**/.terraform/
+**/.terraform.lock.hcl
+**/terraform.tfstate
+**/terraform.tfstate.backup
+**/terraform.tfstate.d/
+
+# State outputs (generated at runtime — keep the directory structure via .gitkeep)
+outputs/states/**/terraform.tfstate
+outputs/states/**/terraform.tfstate.*
+outputs/states/backup-*.tar.gz
+outputs/terraform/*.json
+outputs/logs/*
+!outputs/logs/.gitkeep
+
+# Ansible
+ansible/inventory/ssh_keys/*
+!ansible/inventory/ssh_keys/.gitkeep
+*.retry
+/tmp/ansible-retry/
+
+# Packer
+/outputs/ssh_keys/*
+!outputs/ssh_keys/.gitkeep
+# Generated at build time from preseed.cfg.template — never commit
+packer/modules/*/http/preseed.cfg
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Secrets / local config (never commit these)
+*.pem
+*.key
+*.pub
+outputs/ssh_keys/*.pub
+.env
+vsphere.env
+secrets.env
+services-info.md

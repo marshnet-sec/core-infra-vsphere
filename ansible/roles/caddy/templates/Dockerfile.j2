@@ -1,0 +1,15 @@
+FROM caddy:2-builder AS builder
+# CrowdSec bouncer plugin is built into the Caddy binary at xcaddy time —
+# pinning the tag in versions.env (CROWDSEC_CADDY_BOUNCER_VERSION) keeps
+# rebuilds deterministic. The Cloudflare DNS plugin handles the wildcard
+# DNS-01 challenge and is unrelated.
+RUN xcaddy build \
+    --with github.com/caddy-dns/cloudflare \
+{% if (crowdsec_caddy_bouncer_enabled | default(false) | bool) %}
+    --with github.com/hslatman/caddy-crowdsec-bouncer@{{ crowdsec_caddy_bouncer_version }}
+{% else %}
+    # CrowdSec bouncer disabled — set crowdsec_caddy_bouncer_enabled=true to build with it.
+{% endif %}
+
+FROM caddy:2
+COPY --from=builder /usr/bin/caddy /usr/bin/caddy

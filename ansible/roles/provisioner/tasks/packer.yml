@@ -1,0 +1,54 @@
+# roles/provisioner/tasks/packer.yml
+# Installs Packer via the HashiCorp APT repository
+---
+- name: Create APT keyrings directory
+  file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: '0755'
+  become: yes
+
+- name: Download HashiCorp GPG key
+  shell: curl -fsSL https://apt.releases.hashicorp.com/gpg -o /tmp/hashicorp.gpg
+  args:
+    creates: /tmp/hashicorp.gpg
+  become: yes
+
+- name: Import HashiCorp GPG key to keyring
+  shell: cat /tmp/hashicorp.gpg | gpg --dearmor > /etc/apt/keyrings/hashicorp-archive-keyring.gpg
+  args:
+    creates: /etc/apt/keyrings/hashicorp-archive-keyring.gpg
+  become: yes
+
+- name: Set permissions on HashiCorp keyring
+  file:
+    path: /etc/apt/keyrings/hashicorp-archive-keyring.gpg
+    mode: '0644'
+  become: yes
+
+- name: Add HashiCorp APT repository
+  apt_repository:
+    repo: "deb [signed-by=/etc/apt/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com {{ ansible_facts['distribution_release'] }} main"
+    state: present
+    filename: hashicorp
+  become: yes
+
+- name: Update apt cache
+  apt:
+    update_cache: yes
+  become: yes
+
+- name: Install Packer
+  apt:
+    name: packer
+    state: present
+  become: yes
+
+- name: Verify Packer installation
+  command: packer --version
+  register: packer_version_check
+  changed_when: false
+
+- name: Display Packer version
+  debug:
+    msg: "Packer {{ packer_version_check.stdout }}"

@@ -1,0 +1,165 @@
+# Prometheus Alert Rules
+# Managed by Ansible — do not edit manually
+
+groups:
+  # ── Instance Health ──────────────────────────────────────────────────────────
+  - name: instance_health
+    rules:
+      - alert: InstanceDown
+        expr: up{job="node-exporter"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{% raw %}Instance {{ $labels.vm }} is down{% endraw %}"
+          description: "{% raw %}Node Exporter on {{ $labels.vm }} ({{ $labels.instance }}) has been unreachable for more than 2 minutes.{% endraw %}"
+
+      - alert: HighCpuUsage
+        expr: 100 - (avg by(instance, vm) (irate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > {{ alert_cpu_warning_pct }}
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{% raw %}High CPU usage on {{ $labels.vm }}{% endraw %}"
+          description: "{% raw %}CPU usage on {{ $labels.vm }} is above {{ $value | printf \"%.1f\" }}% for more than 5 minutes.{% endraw %}"
+
+      - alert: HighMemoryUsage
+        expr: (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100 > {{ alert_memory_warning_pct }}
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{% raw %}High memory usage on {{ $labels.vm }}{% endraw %}"
+          description: "{% raw %}Memory usage on {{ $labels.vm }} is above {{ $value | printf \"%.1f\" }}%.{% endraw %}"
+
+      - alert: HighLoadAverage
+        expr: node_load1 > count by(instance, vm) (node_cpu_seconds_total{mode="idle"})
+        for: {{ alert_load_duration }}
+        labels:
+          severity: warning
+        annotations:
+          summary: "{% raw %}High load average on {{ $labels.vm }}{% endraw %}"
+          description: "{% raw %}1-minute load average ({{ $value | printf \"%.2f\" }}) exceeds CPU count on {{ $labels.vm }}.{% endraw %}"
+
+      - alert: SwapUsageHigh
+        expr: (node_memory_SwapTotal_bytes - node_memory_SwapFree_bytes) / node_memory_SwapTotal_bytes * 100 > 50
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{% raw %}High swap usage on {{ $labels.vm }}{% endraw %}"
+          description: "{% raw %}Swap usage on {{ $labels.vm }} is {{ $value | printf \"%.1f\" }}%.{% endraw %}"
+
+  # ── Disk Space ───────────────────────────────────────────────────────────────
+  - name: disk_space
+    rules:
+      - alert: DiskSpaceWarning
+        expr: (1 - (node_filesystem_avail_bytes{fstype=~"ext4|xfs"} / node_filesystem_size_bytes{fstype=~"ext4|xfs"})) * 100 > {{ alert_disk_warning_pct }}
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{% raw %}Disk space warning on {{ $labels.vm }}{% endraw %}"
+          description: "{% raw %}Disk usage on {{ $labels.vm }} ({{ $labels.mountpoint }}) is {{ $value | printf \"%.1f\" }}%.{% endraw %}"
+
+      - alert: DiskSpaceCritical
+        expr: (1 - (node_filesystem_avail_bytes{fstype=~"ext4|xfs"} / node_filesystem_size_bytes{fstype=~"ext4|xfs"})) * 100 > {{ alert_disk_critical_pct }}
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{% raw %}Disk space critical on {{ $labels.vm }}{% endraw %}"
+          description: "{% raw %}Disk usage on {{ $labels.vm }} ({{ $labels.mountpoint }}) is {{ $value | printf \"%.1f\" }}%. Immediate action required.{% endraw %}"
+
+      - alert: InodeUsageHigh
+        expr: (1 - (node_filesystem_files_free{fstype=~"ext4|xfs"} / node_filesystem_files{fstype=~"ext4|xfs"})) * 100 > 90
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{% raw %}High inode usage on {{ $labels.vm }}{% endraw %}"
+          description: "{% raw %}Inode usage on {{ $labels.vm }} ({{ $labels.mountpoint }}) is {{ $value | printf \"%.1f\" }}%.{% endraw %}"
+
+  # ── Service Uptime (Blackbox) ────────────────────────────────────────────────
+  - name: service_uptime
+    rules:
+      - alert: ServiceDown
+        expr: probe_success{job="blackbox-http"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{% raw %}Service {{ $labels.service }} is down{% endraw %}"
+          description: "{% raw %}HTTP probe to {{ $labels.service }} ({{ $labels.instance }}) has been failing for more than 2 minutes.{% endraw %}"
+
+      - alert: ServiceSlowResponse
+        expr: probe_http_duration_seconds{job="blackbox-http"} > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{% raw %}Slow response from {{ $labels.service }}{% endraw %}"
+          description: "{% raw %}HTTP probe to {{ $labels.service }} ({{ $labels.instance }}) is taking {{ $value | printf \"%.2f\" }}s to respond.{% endraw %}"
+
+  # ── Docker Container Health ──────────────────────────────────────────────────
+  - name: docker_health
+    rules:
+      - alert: ContainerRestarting
+        expr: rate(container_last_seen{name!=""}[5m]) > 0 and rate(container_start_time_seconds{name!=""}[5m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{% raw %}Container {{ $labels.name }} is restarting{% endraw %}"
+          description: "{% raw %}Container {{ $labels.name }} on {{ $labels.stack }} has been restarting frequently.{% endraw %}"
+
+      - alert: ContainerHighCpu
+        expr: rate(container_cpu_usage_seconds_total{name!=""}[5m]) * 100 > 80
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{% raw %}Container {{ $labels.name }} has high CPU usage{% endraw %}"
+          description: "{% raw %}Container {{ $labels.name }} CPU usage is {{ $value | printf \"%.1f\" }}%.{% endraw %}"
+
+      - alert: ContainerHighMemory
+        expr: (container_memory_usage_bytes{name!=""} / (container_spec_memory_limit_bytes{name!=""} > 0)) * 100 > 90
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{% raw %}Container {{ $labels.name }} has high memory usage{% endraw %}"
+          description: "{% raw %}Container {{ $labels.name }} memory usage is {{ $value | printf \"%.1f\" }}% of its limit.{% endraw %}"
+
+  # ── Backup Monitoring ────────────────────────────────────────────────────────
+  - name: backup_health
+    rules:
+      - alert: BackupJobFailed
+        expr: restic_backup_success == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{% raw %}Backup failed on {{ $labels.vm }}{% endraw %}"
+          description: "{% raw %}The last Restic backup on {{ $labels.vm }} reported failure.{% endraw %}"
+
+      - alert: BackupStale
+        expr: (time() - restic_backup_last_successful_timestamp) > ({{ alert_backup_max_age_hours }} * 3600)
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{% raw %}Backup is stale on {{ $labels.vm }}{% endraw %}"
+          description: "No successful backup on {% raw %}{{ $labels.vm }}{% endraw %} in the last {{ alert_backup_max_age_hours }} hours."
+
+  # ── NFS Mount Health ─────────────────────────────────────────────────────────
+  - name: nfs_health
+    rules:
+      - alert: NfsMountMissing
+        expr: node_filesystem_avail_bytes{fstype="nfs4"} == 0 or absent(node_filesystem_avail_bytes{fstype="nfs4"})
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{% raw %}NFS mount missing on {{ $labels.vm }}{% endraw %}"
+          description: "{% raw %}NFS mount {{ $labels.mountpoint }} on {{ $labels.vm }} appears to be unavailable.{% endraw %}"

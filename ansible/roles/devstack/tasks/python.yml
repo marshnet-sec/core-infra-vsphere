@@ -1,0 +1,57 @@
+# roles/devstack/tasks/python.yml
+---
+- name: Install Python packages
+  apt:
+    name: "{{ python_packages }}"
+    state: present
+    update_cache: yes
+  become: yes
+
+- name: Install Python development packages
+  apt:
+    name: "{{ python_dev_packages }}"
+    state: present
+  become: yes
+
+- name: Install devstack base system packages
+  apt:
+    name: "{{ devstack_base_packages }}"
+    state: present
+  become: yes
+
+- name: Create Python dev tools virtualenv directory
+  file:
+    path: "{{ devstack_home }}/.pydev-venv"
+    state: directory
+    owner: "{{ devstack_user }}"
+    group: "{{ devstack_group }}"
+    mode: '0755'
+  become: yes
+
+- name: Install Python development pip packages in virtualenv
+  pip:
+    name: "{{ python_dev_pip_packages }}"
+    virtualenv: "{{ devstack_home }}/.pydev-venv"
+    virtualenv_command: python3 -m venv
+    state: present
+  become: yes
+  become_user: "{{ devstack_user }}"
+
+- name: Create symlinks for Python dev tool binaries
+  file:
+    src: "{{ devstack_home }}/.pydev-venv/bin/{{ item }}"
+    dest: "/usr/local/bin/{{ item }}"
+    state: link
+    force: yes
+  loop:
+    - black
+    - flake8
+    - pylint
+    - mypy
+    - pytest
+    - ipython
+    - pipenv
+    - bandit
+    - pre-commit
+    - safety
+  become: yes

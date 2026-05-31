@@ -1,0 +1,70 @@
+# roles/vault/tasks/main.yml
+---
+- name: Include Docker installation tasks
+  include_tasks: docker.yml
+  tags: [docker, setup]
+
+- name: Include directory setup tasks
+  include_tasks: directories.yml
+  tags: [directories, setup]
+
+- name: Include Docker Compose deployment tasks
+  include_tasks: compose.yml
+  tags: [compose, deploy]
+
+- name: Include firewall configuration tasks
+  include_tasks: firewall.yml
+  tags: [firewall, setup]
+
+- name: Include auto-unseal helper tasks
+  include_tasks: unseal.yml
+  when: vault_autounseal_enabled | bool
+  tags: [unseal, setup]
+
+- name: Include health check tasks
+  include_tasks: healthcheck.yml
+  tags: [healthcheck, deploy]
+
+# Bootstrap policies + auth methods (kv-v2, approle, oidc).
+# Skipped automatically when Vault is sealed (first deploy: operator runs
+# `vault operator init` then `make ansible STACK=vault TAGS=bootstrap`).
+- name: Include bootstrap tasks
+  include_tasks:
+    file: bootstrap.yml
+    apply:
+      tags: [bootstrap]
+  when: vault_bootstrap_enabled | bool
+  tags: [bootstrap]
+
+# OIDC wiring (federate Vault UI login to Keycloak). Default off; flipped on
+# with EXTRA_VARS=vault_oidc_enabled=true (`make enable-sso STACK=vault`).
+- name: Include OIDC wiring tasks
+  include_tasks:
+    file: oidc.yml
+    apply:
+      tags: [oidc]
+  when: vault_oidc_enabled | bool
+  tags: [oidc]
+
+# GitLab CI JWT federation (CI_JOB_JWT → Vault role). Default off; flipped
+# on with EXTRA_VARS=vault_gitlab_jwt_enabled=true (`make vault-bootstrap-
+# gitlab-jwt`). Requires GitLab to be reachable so Vault can fetch its JWKS.
+- name: Include GitLab JWT bootstrap tasks
+  include_tasks:
+    file: gitlab_jwt.yml
+    apply:
+      tags: [gitlab_jwt]
+  when: vault_gitlab_jwt_enabled | bool
+  tags: [gitlab_jwt]
+
+# PKI (internal CA). Default off; flipped on with
+#   make vault-pki-bootstrap
+# (sets vault_pki_enabled=true via EXTRA_VARS). Mounts pki/ + pki_int/,
+# generates root, signs intermediate, enables ACME. Idempotent.
+- name: Include PKI bootstrap tasks
+  include_tasks:
+    file: pki.yml
+    apply:
+      tags: [pki]
+  when: vault_pki_enabled | bool
+  tags: [pki]

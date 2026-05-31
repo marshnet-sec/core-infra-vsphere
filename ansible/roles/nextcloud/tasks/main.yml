@@ -1,0 +1,68 @@
+# roles/nextcloud/tasks/main.yml
+---
+- name: Validate required secrets are set
+  fail:
+    msg: |
+      NEXTCLOUD_DB_PASSWORD and NEXTCLOUD_ADMIN_PASSWORD must be set in secrets.env.
+  when: nextcloud_db_password | length == 0 or nextcloud_admin_password | length == 0
+  tags: [always]
+
+# `apply: tags:` propagates tags to every task in the included file. Without
+# it, `--tags <name>` matches only the include statement and skips the actual
+# tasks (silent no-op recap), defeating the point of targeted runs.
+- name: Include NFS mount tasks
+  include_tasks:
+    file: nfs.yml
+    apply:
+      tags: [nfs, setup]
+  tags: [nfs, setup]
+
+- name: Include Docker installation tasks
+  include_tasks:
+    file: docker.yml
+    apply:
+      tags: [docker, setup]
+  tags: [docker, setup]
+
+- name: Include user and directory setup tasks
+  include_tasks:
+    file: directories.yml
+    apply:
+      tags: [directories, setup]
+  tags: [directories, setup]
+
+- name: Include Docker Compose deployment tasks
+  include_tasks:
+    file: compose.yml
+    apply:
+      tags: [compose, deploy]
+  tags: [compose, deploy]
+
+- name: Include firewall configuration tasks
+  include_tasks:
+    file: firewall.yml
+    apply:
+      tags: [firewall, setup]
+  tags: [firewall, setup]
+
+- name: Include health check tasks
+  include_tasks:
+    file: healthcheck.yml
+    apply:
+      tags: [healthcheck, deploy]
+  tags: [healthcheck, deploy]
+
+- name: Include occ maintenance tasks (db indices, mimetype migrations)
+  include_tasks:
+    file: maintenance.yml
+    apply:
+      tags: [maintenance, deploy]
+  tags: [maintenance, deploy]
+
+- name: Include OIDC / Keycloak SSO tasks
+  include_tasks:
+    file: oidc.yml
+    apply:
+      tags: [oidc]
+  when: nextcloud_oidc_enabled | bool
+  tags: [oidc]

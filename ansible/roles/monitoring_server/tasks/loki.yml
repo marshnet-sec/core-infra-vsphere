@@ -1,0 +1,86 @@
+---
+# roles/monitoring_server/tasks/loki.yml — Deploy Loki (centralised logging)
+#
+# Loki runs alongside Prometheus/Grafana/Alertmanager on the Monitoring-Server
+# (single docker-compose.yml). Chunks + index are stored on a TrueNAS NFS
+# share (/mnt/POOL01/logging, owner UID/GID 1008) — that keeps log data on
+# resilient pool storage and means a Monitoring-Server rebuild does not
+# lose log history. The Loki container is run as UID:GID 1008:1008 to
+# match the share owner.
+
+- name: Install nfs-common (required to mount Loki chunk storage)
+  apt:
+    name: nfs-common
+    state: present
+    update_cache: yes
+  become: yes
+
+- name: Create Loki NFS mount point
+  file:
+    path: "{{ loki_nfs_mount_point }}"
+    state: directory
+    mode: '0755'
+  become: yes
+
+- name: Mount TrueNAS logging share for Loki chunks
+  ansible.posix.mount:
+    path: "{{ loki_nfs_mount_point }}"
+    src: "{{ loki_nfs_ip }}:{{ loki_nfs_share }}"
+    fstype: nfs
+    opts: "{{ loki_nfs_mount_opts }}"
+    state: mounted
+  become: yes
+
+- name: Create Loki sub-directories on the NFS share
+  # Loki refuses to start if the BoltDB shipper / chunks directories don't
+  # exist. These live on NFS, not on the VM, so the container UID/GID must
+  # be able to write here — UID 1008 matches the `logging` user on TrueNAS.
+  file:
+    path: "{{ loki_nfs_mount_point }}/{{ item }}"
+    state: directory
+    owner: "{{ loki_uid }}"
+    group: "{{ loki_gid }}"
+    mode: '0755'
+  loop:
+    - chunks
+    - rules
+    - index
+    - cache
+    - compactor
+    - wal
+  become: yes
+
+- name: Create Loki local config directory
+  file:
+    path: "{{ loki_config_dir }}"
+    state: directory
+    mode: '0755'
+  become: yes
+
+- name: Template Loki configuration
+  template:
+    src: loki/loki-config.yml.j2
+    dest: "{{ loki_config_dir }}/loki-config.yml"
+    mode: '0644'
+  become: yes
+  notify: Restart Loki
+
+- name: Bring up Loki container
+  # Scoped to loki only — see prometheus.yml for the rationale on why we
+  # don't run a global `docker compose up`.
+  shell: docker compose up -d --remove-orphans loki
+  args:
+    chdir: "{{ monitoring_base_dir }}"
+  become: yes
+  changed_when: false
+
+- name: Wait for Loki to be ready
+  uri:
+    url: "http://localhost:{{ loki_port }}/ready"
+    method: GET
+    status_code: 200
+  register: loki_ready
+  retries: 30
+  delay: 5
+  until: loki_ready.status == 200
+

@@ -1,0 +1,32 @@
+---
+# ansible/inventory/static/security_onion.yml
+#
+# Static inventory entry for the Security Onion host.
+#
+# Why static and not dynamic?
+#   The dynamic inventory (ansible_inventory.py) reads Terraform output
+#   JSON from outputs/terraform/<stack>.json. Security Onion is installed
+#   from an ISO — there is no Terraform stack — so it has nothing to read.
+#   We add the host here and list this file alongside the dynamic script
+#   in ansible.cfg's `inventory =` line (comma-separated). Ansible merges
+#   both sources automatically.
+
+all:
+  children:
+    stack_security_onion:
+      hosts:
+        securityonion:
+          # Connection — the playbook bootstrap pushes this key to
+          # somaint@<ip> via `ssh-copy-id` (see the runbook Phase 3.1).
+          ansible_host: "{{ lookup('env', 'SECURITY_ONION_IP') | default('10.10.40.55', true) }}"
+          ansible_user: somaint
+          # ansible_ssh_private_key_file is inherited from ansible.cfg
+          # (inventory/ssh_keys/vsphere_ansible_key) — same key used by
+          # every other stack's dynamic inventory.
+          ansible_python_interpreter: /usr/bin/python3
+          infra_stack: security_onion
+          # Tag-equivalent fields so playbooks that match on these keep
+          # working — mirrors what the dynamic inventory adds for TF VMs.
+          application: security-onion-server
+          component: security_onion
+          environment_name: production

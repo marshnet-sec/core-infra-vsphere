@@ -1,0 +1,79 @@
+# roles/vault/tasks/oidc.yml
+# Tagged 'oidc'. Federates Vault's UI login to Keycloak's homelab realm.
+# Skipped automatically on a sealed/uninitialised Vault.
+#
+# Prereqs:
+#   - Keycloak stack deployed and reachable
+#   - `vault` client exists in the homelab realm (added by sync-keycloak-clients
+#     once the entry lands in roles/keycloak/defaults/main.yml — see
+#     docs/runbooks/vault-server.md "Phase 2 — SSO")
+#   - KEYCLOAK_CLIENT_SECRET_VAULT set in secrets.env
+---
+# Inline seal check — same reason as bootstrap.yml: TAGS=oidc skips
+# healthcheck.yml so we can't rely on the vault_is_ready fact.
+- name: Read Vault seal status
+  uri:
+    url: "http://127.0.0.1:{{ vault_http_port }}/v1/sys/seal-status"
+    return_content: yes
+    status_code: 200
+  register: vault_seal_status_oidc
+  become: yes
+
+- name: Skip OIDC wiring when Vault is sealed/uninitialised
+  meta: end_play
+  when: not vault_seal_status_oidc.json.initialized or vault_seal_status_oidc.json.sealed
+
+- name: Validate vault_oidc_client_secret is set
+  fail:
+    msg: |
+      vault_oidc_enabled=true but KEYCLOAK_CLIENT_SECRET_VAULT is empty.
+      Add it to secrets.env (or run `make sync-keycloak-clients` to mint a
+      secret in the homelab realm and copy it into secrets.env).
+  when: vault_oidc_client_secret | length == 0
+
+- name: Read root token from /etc/vault.d/init.json
+  slurp:
+    src: "{{ vault_etc_dir }}/init.json"
+  register: vault_init_blob_oidc
+  become: yes
+  no_log: true
+
+- name: Set Vault env for OIDC config
+  set_fact:
+    _vault_env_oidc:
+      VAULT_ADDR: "http://127.0.0.1:{{ vault_http_port }}"
+      VAULT_TOKEN: "{{ (vault_init_blob_oidc.content | b64decode | from_json).root_token }}"
+      VAULT_FORMAT: json
+  no_log: true
+
+- name: Enable oidc auth method
+  command: vault auth enable -path=oidc oidc
+  environment: "{{ _vault_env_oidc }}"
+  register: oidc_enable
+  failed_when: oidc_enable.rc != 0 and 'path is already in use' not in (oidc_enable.stderr | default(''))
+  changed_when: oidc_enable.rc == 0
+  no_log: true
+
+- name: Configure oidc auth (Keycloak issuer)
+  command: >
+    vault write auth/oidc/config
+      oidc_discovery_url={{ vault_oidc_discovery_url }}
+      oidc_client_id={{ vault_oidc_client_id }}
+      oidc_client_secret={{ vault_oidc_client_secret }}
+      default_role=infra-readonly
+  environment: "{{ _vault_env_oidc }}"
+  no_log: true
+  changed_when: true
+
+- name: Create infra-readonly oidc role
+  command: >
+    vault write auth/oidc/role/infra-readonly
+      bound_audiences={{ vault_oidc_client_id }}
+      allowed_redirect_uris={{ vault_external_url }}/ui/vault/auth/oidc/oidc/callback
+      allowed_redirect_uris=http://localhost:8250/oidc/callback
+      user_claim=preferred_username
+      token_policies=infra-readonly
+      token_ttl=1h
+  environment: "{{ _vault_env_oidc }}"
+  no_log: true
+  changed_when: true

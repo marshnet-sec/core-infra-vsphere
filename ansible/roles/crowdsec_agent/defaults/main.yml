@@ -1,0 +1,26 @@
+---
+# roles/crowdsec_agent/defaults/main.yml
+
+crowdsec_version: "{{ lookup('env', 'CROWDSEC_VERSION') | default('1.6.4', true) }}"
+
+# Central LAPI on the Monitoring-Server. Agents POST alerts here.
+crowdsec_lapi_host: "{{ monitoring_server_ip | default('10.10.40.35') }}"
+crowdsec_lapi_port: 8081
+crowdsec_lapi_url:  "http://{{ crowdsec_lapi_host }}:{{ crowdsec_lapi_port }}"
+
+# The bootstrap token is generated on the LAPI VM during the LAPI deploy
+# (`docker exec crowdsec cscli machines add ... --auto`). The matching
+# credential file is dropped at /etc/crowdsec/local_api_credentials.yaml.
+# When set via env, the agent re-registers idempotently.
+crowdsec_machine_id: "{{ inventory_hostname }}"
+crowdsec_machine_password: "{{ lookup('env', 'CROWDSEC_AGENT_PASSWORD_' + (inventory_hostname | upper | replace('-', '_'))) | default('', true) }}"
+
+# Per-stack collections — overridden in group_vars. Default scenarios cover
+# Linux baseline + SSH brute-force.
+crowdsec_collections:
+  - crowdsecurity/linux
+  - crowdsecurity/sshd
+
+# Per-stack acquisition (extra log paths). The base agent always tails
+# journald + auth.log; group_vars layer on the service-specific paths.
+crowdsec_acquis_extra: []

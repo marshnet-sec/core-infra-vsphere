@@ -1,0 +1,55 @@
+# roles/devstack/tasks/workspace.yml
+# Sets up the devstack workspace, SSH config, and shell environment
+---
+- name: Create project workspace directory
+  file:
+    path: "{{ devstack_workspace }}"
+    state: directory
+    owner: "{{ devstack_user }}"
+    group: "{{ devstack_group }}"
+    mode: '0755'
+  become: yes
+
+- name: Create SSH directory
+  file:
+    path: "{{ devstack_home }}/.ssh"
+    state: directory
+    owner: "{{ devstack_user }}"
+    group: "{{ devstack_group }}"
+    mode: '0700'
+  become: yes
+
+- name: Deploy SSH config
+  template:
+    src: ssh_config.j2
+    dest: "{{ devstack_home }}/.ssh/config"
+    owner: "{{ devstack_user }}"
+    group: "{{ devstack_group }}"
+    mode: '0600'
+  become: yes
+
+- name: Deploy devstack shell profile
+  template:
+    src: devstack_profile.j2
+    dest: "{{ devstack_home }}/.devstack_profile"
+    owner: "{{ devstack_user }}"
+    group: "{{ devstack_group }}"
+    mode: '0644'
+  become: yes
+
+- name: Source devstack profile from bashrc
+  lineinfile:
+    path: "{{ devstack_home }}/.bashrc"
+    line: '[ -f ~/.devstack_profile ] && source ~/.devstack_profile'
+    state: present
+    create: yes
+  become: yes
+  become_user: "{{ devstack_user }}"
+
+- name: Set TFENV_ROOT in environment
+  lineinfile:
+    path: /etc/environment
+    line: 'TFENV_ROOT={{ tfenv_root }}'
+    state: present
+    create: yes
+  become: yes

@@ -1,0 +1,15 @@
+# roles/gitlab/tasks/firewall.yml
+---
+- name: Open firewall ports for GitLab
+  ufw:
+    rule: allow
+    port: "{{ item.port | string }}"
+    proto: "{{ item.proto }}"
+    comment: "{{ item.comment }}"
+  loop: "{{ gitlab_firewall_ports }}"
+  become: yes
+
+- name: Reload UFW
+  ufw:
+    state: reloaded
+  become: yes

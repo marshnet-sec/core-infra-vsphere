@@ -1,0 +1,31 @@
+# roles/oauth2_proxy/tasks/main.yml
+---
+# Orchestrator — the [forward_auth] tag scopes `make enable-forward-auth`
+# to just this role + the Caddyfile render. A tagless `make ansible
+# STACK=provisioner` still runs everything (no filter = all tasks match).
+#
+# `apply: tags:` is load-bearing — include_tasks is dynamic, so without
+# this propagation the tag would gate the include-evaluation but the
+# *inner* tasks would still lack the tag and be skipped under
+# --tags forward_auth. Same footgun that bit the gitlab role earlier.
+- name: Create oauth2-proxy base and secrets directories
+  include_tasks:
+    file: directories.yml
+    apply:
+      tags: [forward_auth]
+  tags: [forward_auth]
+
+- name: Generate per-service cookie secrets (on-device, mode 0600)
+  include_tasks:
+    file: cookie_secrets.yml
+    apply:
+      tags: [forward_auth]
+  tags: [forward_auth]
+  when: forward_auth_services | length > 0
+
+- name: Render docker-compose.yml and start the enabled oauth2-proxy stack
+  include_tasks:
+    file: compose.yml
+    apply:
+      tags: [forward_auth]
+  tags: [forward_auth]

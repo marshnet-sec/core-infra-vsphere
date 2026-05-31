@@ -1,0 +1,30 @@
+---
+# roles/backup_server/tasks/main.yml
+
+- name: Include NFS backup mount tasks
+  include_tasks: nfs.yml
+  tags: [nfs, setup]
+
+- name: Include Docker installation tasks
+  include_tasks: docker.yml
+  tags: [docker, setup]
+
+# `always` is required alongside the more specific tags because
+# include_tasks is dynamic: --tags oidc evaluates the tag on this line
+# before deciding to include minio.yml. Without always, the oidc-tagged
+# template and restart tasks inside never run under `make enable-sso`.
+- name: Include MinIO deployment tasks
+  include_tasks: minio.yml
+  tags: [minio, deploy, always]
+
+- name: Include Rclone installation and sync tasks
+  include_tasks: rclone.yml
+  tags: [rclone, setup]
+
+- name: Include firewall configuration tasks
+  include_tasks: firewall.yml
+  tags: [firewall, setup]
+
+- name: Include health check tasks
+  include_tasks: healthcheck.yml
+  tags: [healthcheck, deploy]

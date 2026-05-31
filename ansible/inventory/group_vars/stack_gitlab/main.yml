@@ -1,0 +1,56 @@
+---
+# group_vars/stack_gitlab/main.yml
+# Variables for the GitLab-Server stack (stack_gitlab group).
+
+# ── Monitoring client ──────────────────────────────────────────────────────────
+# No Docker — GitLab Omnibus is native services (Puma, Sidekiq, Postgres,
+# Redis, nginx) managed by its own runit supervisor (gitlab-ctl).
+# Omnibus ships its own node_exporter; we configure it to listen externally
+# rather than installing a second standalone binary that would conflict.
+monitoring_has_docker: false
+monitoring_node_exporter_omnibus: true
+monitoring_wazuh_groups: "default,gitlab"
+monitoring_fim_extra_paths:
+  - /etc/gitlab
+  - /var/opt/gitlab/gitlab-rails/etc
+monitoring_log_extra_files:
+  - { format: "syslog",  location: "/var/log/gitlab/gitlab-rails/production.log" }
+  - { format: "syslog",  location: "/var/log/gitlab/gitlab-rails/application.log" }
+  - { format: "syslog",  location: "/var/log/gitlab/gitlab-shell/gitlab-shell.log" }
+  - { format: "syslog",  location: "/var/log/gitlab/nginx/gitlab_access.log" }
+  - { format: "syslog",  location: "/var/log/gitlab/nginx/gitlab_error.log" }
+
+# ── Backup client ──────────────────────────────────────────────────────────────
+# Two complementary layers:
+#
+# 1. APPLICATION-CONSISTENT (pre-hook) — `gitlab-backup create CRON=1` asks
+#    GitLab to produce a tarball in /var/opt/gitlab/backups/ containing a
+#    pg_dump of Postgres, bundled repositories, uploads, artifacts, LFS,
+#    container registry, packages, CI secure files and Terraform state.
+#    This is the ONLY backup GitLab's own `gitlab-backup restore` will
+#    accept — filesystem-level snapshots of a live Postgres data directory
+#    are not crash-consistent and cannot be restored safely.
+#
+# 2. FILESYSTEM (Restic) — captures /etc/gitlab (which holds gitlab.rb AND
+#    gitlab-secrets.json, required to decrypt CI variables, 2FA tokens,
+#    runner tokens) plus /var/opt/gitlab, including the tarball the pre-hook
+#    just wrote. /var/opt/gitlab/postgresql/data is EXCLUDED because
+#    snapshotting a running cluster would yield corrupt data; the consistent
+#    dump is already inside the tarball captured above.
+#
+# Restore procedure: see docs/runbooks/gitlab-server.md.
+
+backup_bucket:        "stack-gitlab"
+backup_timer_offset:  "20"   # 01:20 daily
+backup_paths:
+  - /etc/gitlab
+  - /var/opt/gitlab
+
+# Pre-hook: run GitLab's own consistent-backup tool first. CRON=1 suppresses
+# stdout chatter but still emits errors to stderr → journald → Wazuh.
+backup_pre_hook: "/usr/bin/gitlab-backup create CRON=1"
+
+# Live Postgres data directory — NOT safe to snapshot at FS level.
+# Consistent dump lives inside the tarball produced by the pre-hook.
+backup_excludes:
+  - /var/opt/gitlab/postgresql/data

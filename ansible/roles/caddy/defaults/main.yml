@@ -1,0 +1,46 @@
+---
+# roles/caddy/defaults/main.yml
+# Default variables for the Caddy reverse proxy role.
+
+# ── Install toggle ──────────────────────────────────────────────────────────
+install_caddy: false
+
+# ── Directory layout ──────────────────────────────────────────────────────────
+caddy_base_dir:    /opt/caddy
+caddy_config_dir:  "{{ caddy_base_dir }}/config"
+caddy_data_dir:    "{{ caddy_base_dir }}/data"
+caddy_compose_dir: "{{ caddy_base_dir }}"
+
+# ── Docker ────────────────────────────────────────────────────────────────────
+caddy_docker_network: "caddy-network"
+
+# ── Domain and TLS ────────────────────────────────────────────────────────────
+# Sourced from vsphere.env via Makefile export.
+caddy_base_domain: "{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}"
+
+# Cloudflare API token — prompted interactively, never stored in files.
+caddy_cloudflare_api_token: "{{ lookup('env', 'CLOUDFLARE_API_TOKEN') | default('', true) }}"
+
+# Empty = production Let's Encrypt.
+# Set to https://acme-staging-v02.api.letsencrypt.org/directory for testing.
+caddy_acme_ca: ""
+
+# ── Firewall ──────────────────────────────────────────────────────────────────
+caddy_firewall_ports:
+  - { port: "80",  proto: tcp, comment: "Caddy HTTP (redirect to HTTPS)" }
+  - { port: "443", proto: tcp, comment: "Caddy HTTPS" }
+
+# ── CrowdSec bouncer (edge intrusion prevention) ─────────────────────────────
+# Builds the Caddy image with the hslatman/caddy-crowdsec-bouncer plugin and
+# enables a global bouncer block in the Caddyfile. The bouncer needs an API
+# key generated on the central LAPI (`cscli bouncers add caddy`) — pass via
+# CROWDSEC_CADDY_BOUNCER_KEY in the environment, or accept the empty default
+# to skip wiring (Caddy still runs, just without enforcement).
+crowdsec_caddy_bouncer_enabled: "{{ (crowdsec_caddy_bouncer_key | default('') | length > 0) }}"
+crowdsec_caddy_bouncer_version: "{{ lookup('env', 'CROWDSEC_CADDY_BOUNCER_VERSION') | default('v0.12.1', true) }}"
+crowdsec_caddy_bouncer_key:     "{{ lookup('env', 'CROWDSEC_CADDY_BOUNCER_KEY')     | default('', true) }}"
+crowdsec_lapi_url: "http://{{ monitoring_server_ip | default('10.10.40.35') }}:8081"
+
+# ── Service mappings ──────────────────────────────────────────────────────────
+# Override in group_vars/provisioner/main.yml with actual backend services.
+caddy_services: []

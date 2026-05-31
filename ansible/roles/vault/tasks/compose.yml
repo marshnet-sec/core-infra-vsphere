@@ -1,0 +1,27 @@
+# roles/vault/tasks/compose.yml
+---
+- name: Render Vault server config (HCL)
+  template:
+    src: vault-config.hcl.j2
+    dest: "{{ vault_config_dir }}/vault.hcl"
+    mode: '0640'
+    owner: root
+    group: '1000'
+  become: yes
+  notify: Restart Vault stack
+
+- name: Render docker-compose.yml
+  template:
+    src: docker-compose.yml.j2
+    dest: "{{ vault_base_dir }}/docker-compose.yml"
+    mode: '0640'
+  become: yes
+  notify: Restart Vault stack
+
+- name: Start Vault stack
+  command: docker compose up -d
+  args:
+    chdir: "{{ vault_base_dir }}"
+  become: yes
+  register: compose_up
+  changed_when: "'Started' in compose_up.stdout or 'Created' in compose_up.stdout or 'Recreated' in compose_up.stdout"

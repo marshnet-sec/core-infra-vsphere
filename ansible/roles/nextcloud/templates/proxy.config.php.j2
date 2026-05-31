@@ -1,0 +1,54 @@
+<?php
+// Managed by Ansible — do not edit manually.
+//
+// Reverse-proxy settings for Nextcloud behind Caddy on the Provisioner.
+// The entrypoint's env-var handling sets overwritehost/protocol/cli.url and
+// trusted_proxies, but it does NOT set forwarded_for_headers — and without
+// that, Nextcloud's CSRF origin check on /logout (and the admin log poller)
+// rejects requests because it reads REMOTE_ADDR from the nginx container
+// instead of the real client IP carried in X-Forwarded-For.
+//
+// See: https://help.nextcloud.com/t/csrf-check-failed-on-logout/200074
+$CONFIG = [
+    'trusted_proxies' => [
+        '{{ nextcloud_trusted_proxies }}',
+    ],
+    'forwarded_for_headers' => [
+        'HTTP_X_FORWARDED_FOR',
+    ],
+    'overwritehost'     => '{{ nextcloud_trusted_domain }}',
+    'overwriteprotocol' => 'https',
+    'overwrite.cli.url' => '{{ nextcloud_overwrite_cli_url }}',
+    // Hour (0–23, UTC) at which heavy daily background jobs may start.
+    // Chosen for low-usage window so users aren't impacted by cron load.
+    'maintenance_window_start' => {{ nextcloud_maintenance_window_start }},
+    // The fpm-alpine image deliberately omits /var/www/html/updater/ —
+    // containerised deploys upgrade by swapping the image tag, not via the
+    // in-place web updater. Without this, the admin overview shows an
+    // "Open updater" link that 404s. Setting this true also hides the link.
+    'upgrade.disable-web' => true,
+
+    // ── Memcache (Redis) ─────────────────────────────────────────────────
+    // Without this, Nextcloud falls back to the database for transactional
+    // file locking, which is slow and contended. The redis container is
+    // already in the compose stack and reachable on the docker network as
+    // hostname `redis`. One backend covers local + distributed + locking,
+    // simplest config that satisfies both setup-check warnings.
+    'memcache.local'       => '\\OC\\Memcache\\Redis',
+    'memcache.distributed' => '\\OC\\Memcache\\Redis',
+    'memcache.locking'     => '\\OC\\Memcache\\Redis',
+    'redis' => [
+        'host' => '{{ nextcloud_redis_host }}',
+        'port' => {{ nextcloud_redis_port }},
+    ],
+
+    // ISO 3166-1 region code used to validate phone numbers in the profile
+    // settings when the user omits a country code. Without it, the admin
+    // overview warns "Default phone region not set".
+    'default_phone_region' => '{{ nextcloud_default_phone_region }}',
+
+    // Single-instance identifier. Any positive integer satisfies the
+    // setup check; only meaningful in multi-server / federated setups
+    // where each PHP node needs a distinct ID.
+    'serverid' => {{ nextcloud_serverid }},
+];

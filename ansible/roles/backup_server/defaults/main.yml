@@ -1,0 +1,67 @@
+---
+# roles/backup_server/defaults/main.yml
+
+# ── MinIO ──────────────────────────────────────────────────────────────────────
+minio_image:          "quay.io/minio/minio:latest"
+minio_mc_image:       "quay.io/minio/mc:latest"
+minio_api_port:       9000
+minio_console_port:   9001
+minio_base_dir:       "/opt/minio"
+minio_data_dir:       "/opt/minio/data"
+minio_config_dir:     "/opt/minio/config"
+# minio_root_user and minio_root_password are defined in group_vars/all/main.yml
+# via env lookups (secrets.env).
+
+# Buckets to create. Add new stack bucket names here and re-run make ansible STACK=backup
+minio_buckets:
+  - terraform-states
+  - stack-provisioner
+  - stack-dev
+  - stack-unifi
+  - stack-gitlab
+  - stack-nextcloud
+  - stack-keycloak
+  - stack-monitoring
+  - stack-vault
+  - stack-vaultwarden
+
+# ── NFS backup mount (TrueNAS — separate from app dataset exports) ─────────────
+# Set backup_uid/backup_gid to match the TrueNAS backup dataset owner UID/GID.
+backup_nas_ip:          "{{ truenas_ip | default('10.0.0.11') }}"
+backup_nas_share:       "/mnt/POOL01/backup/servers"
+backup_nfs_mount_point: "/mnt/nas-backup"
+backup_nfs_mount_opts:  "rw,hard,intr,rsize=131072,wsize=131072,timeo=600,retrans=2"
+backup_uid:             1005
+backup_gid:             1005
+
+# ── Rclone ─────────────────────────────────────────────────────────────────────
+rclone_config_dir:    "/root/.config/rclone"
+rclone_log_file:      "/var/log/rclone-backup.log"
+# Cron fields for MinIO → NAS sync — runs daily at 02:00 (after all Restic jobs finish)
+rclone_cron_minute:   "0"
+rclone_cron_hour:     "2"
+rclone_cron_day:      "*"
+rclone_cron_month:    "*"
+rclone_cron_weekday:  "*"
+
+# ── Firewall ───────────────────────────────────────────────────────────────────
+backup_server_firewall_ports:
+  - { port: "{{ minio_api_port }}",     proto: tcp, comment: "MinIO S3 API" }
+  - { port: "{{ minio_console_port }}", proto: tcp, comment: "MinIO Console" }
+
+# ── MinIO SSO / OIDC (Keycloak) ───────────────────────────────────────────────
+# Default off. Enable with `make enable-sso STACK=backup` once Keycloak is up.
+# This only affects the *web console* login, not the S3 API — programmatic
+# access (Restic, rclone, the backup_client role) keeps using the
+# MINIO_ROOT_USER/PASSWORD root credentials.
+# IMPORTANT: the first time an SSO user logs in, MinIO creates them with
+# ZERO permissions. Attach a policy (via `mc admin policy attach`) before
+# expecting them to see buckets.
+minio_oidc_enabled: false
+minio_oidc_config_url:    "https://sso.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}/realms/homelab/.well-known/openid-configuration"
+minio_oidc_client_id:     "minio"
+minio_oidc_client_secret: "{{ keycloak_client_secret_minio | default('') }}"
+minio_oidc_display_name:  "Homelab SSO"
+minio_oidc_redirect_uri:  "https://minio.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}/oauth_callback"
+# Stack bucket for Keycloak itself
+minio_stack_keycloak_bucket: "stack-keycloak"

@@ -1,0 +1,32 @@
+# Promtail — systemd service
+# Managed by Ansible — do not edit manually
+
+[Unit]
+Description=Grafana Promtail (log shipper to Loki)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{ promtail_user }}
+Group={{ promtail_group }}
+ExecStart={{ promtail_bin }} \
+  -config.file={{ promtail_config_dir }}/config.yml \
+  -server.http-listen-port={{ promtail_port }}
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=promtail
+
+# Hardening — keep ProtectHome=yes (we never read /home), but allow read
+# of /var/log, /var/lib/docker/containers, /var/lib/promtail (positions).
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths={{ promtail_data_dir }}
+ReadOnlyPaths=/var/log /var/lib/docker/containers
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

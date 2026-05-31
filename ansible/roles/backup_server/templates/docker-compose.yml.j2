@@ -1,0 +1,37 @@
+# Docker Compose for Backup Server — MinIO S3 Object Storage
+# Managed by Ansible — do not edit manually
+#
+# MinIO API:     http://{{ ansible_host }}:{{ minio_api_port }}
+# MinIO Console: http://{{ ansible_host }}:{{ minio_console_port }}
+
+services:
+  minio:
+    image: {{ minio_image }}
+    container_name: minio
+    command: server /data --console-address ":{{ minio_console_port }}"
+    environment:
+      - MINIO_ROOT_USER={{ minio_root_user }}
+      - MINIO_ROOT_PASSWORD={{ minio_root_password }}
+      # MINIO_BROWSER_REDIRECT_URL is still useful behind Caddy so the
+      # console redirect flows (even for non-SSO) generate URLs pointing
+      # at the public hostname instead of the internal :9001 address.
+      - MINIO_BROWSER_REDIRECT_URL=https://minio.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}
+      # OIDC is configured out-of-band via `mc idp openid add` from
+      # tasks/minio.yml. See that file for *why* not via env vars.
+      # Browser SSO ("Login with Homelab SSO" button on the console) is
+      # NOT available in the open-source MinIO distribution as of
+      # RELEASE.2025-xx: /api/v1/login hard-codes loginStrategy:"form"
+      # with redirectRules:null regardless of OIDC state. OIDC still
+      # works programmatically for STS / S3 AssumeRoleWithWebIdentity.
+    ports:
+      - "{{ minio_api_port }}:9000"
+      - "{{ minio_console_port }}:9001"
+    volumes:
+      - "{{ minio_data_dir }}:/data"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s

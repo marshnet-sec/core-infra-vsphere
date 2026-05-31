@@ -1,0 +1,65 @@
+---
+# roles/truenas_config/tasks/config_backup.yml
+#
+# Download a fresh TrueNAS config .db (with password secret seed) to the
+# Ansible controller. Designed to be run on a schedule — e.g. weekly via a
+# systemd timer on the provisioner VM.
+#
+# The TrueNAS API endpoint /config/save accepts POST with { "secretseed": true }
+# and returns the config file as a download.
+
+- name: Ensure config backup directory exists
+  file:
+    path: "{{ truenas_config_backup_dir }}"
+    state: directory
+    mode: '0700'
+
+- name: Timestamp for this backup
+  set_fact:
+    truenas_backup_timestamp: "{{ ansible_date_time.iso8601_basic_short | default(lookup('pipe', 'date +%Y%m%dT%H%M%S')) }}"
+
+- name: Download config .tar (with secret seed)
+  uri:
+    url: "{{ truenas_api_url }}/config/save"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ truenas_api_key }}"
+      Content-Type: application/json
+    body_format: json
+    body:
+      secretseed: true
+      pool_keys: true
+    validate_certs: "{{ truenas_api_validate_certs }}"
+    dest: "{{ truenas_config_backup_dir }}/truenas-config-{{ truenas_backup_timestamp }}.tar"
+    mode: '0600'
+    status_code: 200
+  register: truenas_config_download
+
+- name: Report backup location
+  debug:
+    msg: >-
+      Config saved to
+      {{ truenas_config_backup_dir }}/truenas-config-{{ truenas_backup_timestamp }}.tar
+
+- name: List existing backups (oldest first)
+  find:
+    paths: "{{ truenas_config_backup_dir }}"
+    patterns: "truenas-config-*.tar"
+    file_type: file
+  register: truenas_backup_files
+
+- name: Prune backups older than keep count
+  file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: >-
+    {{
+      truenas_backup_files.files
+      | sort(attribute='mtime')
+      | list
+      | slice(0, (truenas_backup_files.files | length) - truenas_config_backup_keep)
+      | list
+    }}
+  when: truenas_backup_files.files | length > truenas_config_backup_keep
+  loop_control:
+    label: "{{ item.path | basename }}"

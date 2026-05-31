@@ -1,0 +1,144 @@
+---
+# group_vars/stack_dev/main.yml
+# Variables for the Dev-Server stack (stack_dev group).
+
+# ── Monitoring client ──────────────────────────────────────────────────────────
+monitoring_has_docker: true
+monitoring_wazuh_groups: "default,devstack"
+monitoring_fim_extra_paths:
+  - /home/debian/.ssh
+monitoring_log_extra_files:
+  - { format: "syslog", location: "/var/log/docker.log" }
+
+# ── Backup client ──────────────────────────────────────────────────────────────
+backup_bucket:        "stack-dev"
+backup_timer_offset:  "10"   # 01:10 daily
+backup_paths:
+  - /home
+
+
+devstack_user:      debian
+devstack_group:     debian
+devstack_home:      "/home/debian"
+devstack_workspace: "/home/debian/projects"
+
+tfenv_root: "/opt/tfenv"
+
+install_docker:  true
+install_govc:    true
+install_kubectl: true
+install_helm:    true
+install_neovim:  true
+install_rust:    true
+install_go:      true
+install_node:    true
+
+ansible_pip_packages:
+  - "ansible-core=={{ ansible_install_version }}"
+  - ansible-lint
+
+devstack_base_packages:
+  - sshpass
+  - gnupg
+  - apt-transport-https
+  - ca-certificates
+  - rsync
+  - tmux
+  - tree
+  - dnsutils
+  - iputils-ping
+  - openssh-client
+  - make
+  - gcc
+  - libffi-dev
+  - libssl-dev
+
+cpp_packages:
+  - build-essential
+  - g++
+  - clang
+  - clang-format
+  - clang-tidy
+  - cmake
+  - ninja-build
+  - autoconf
+  - automake
+  - libtool
+  - pkg-config
+  - gdb
+  - valgrind
+  - strace
+  - ltrace
+  - binutils
+  - lld
+  - lldb
+  - ccache
+  - cppcheck
+  - doxygen
+
+python_dev_packages:
+  - python3-dev
+  - python3-dbg
+  - libpython3-dev
+
+python_dev_pip_packages:
+  - black
+  - flake8
+  - pylint
+  - mypy
+  - pytest
+  - pytest-cov
+  - ipython
+  - pipenv
+  - virtualenvwrapper
+  - bandit
+  - safety
+  - pre-commit
+
+shell_dev_packages:
+  - shellcheck
+  - bash-completion
+
+general_dev_packages:
+  - git-lfs
+  - git-flow
+  - tig
+  - diffstat
+  - patch
+  - patchutils
+  - entr
+  - inotify-tools
+  - socat
+  - netcat-openbsd
+  - sqlite3
+  - libsqlite3-dev
+  - man-db
+  - manpages-dev
+
+secdevops_packages:
+  - nmap
+  - nikto
+  - dirb
+  - whois
+  - dnsrecon
+  - tcpdump
+  - wireshark-common
+  - tshark
+  - net-tools
+  - iptables
+  - fail2ban
+  - aide
+  - lynis
+  - rkhunter
+  - chkrootkit
+  - clamav
+  - clamav-daemon
+  - openssl
+  - gnupg2
+  - pass
+  - scdaemon
+
+secdevops_pip_packages:
+  - semgrep
+  - checkov
+  - detect-secrets

@@ -1,0 +1,15 @@
+# Restic Backup Metrics Timer — runs after each backup + hourly refresh
+# Managed by Ansible — do not edit manually
+
+[Unit]
+Description=Refresh Restic backup metrics for Prometheus
+
+[Timer]
+# Run 5 minutes after each backup timer fires
+OnCalendar=*-*-* 01:{{ '%02d' | format((backup_timer_offset | default('00') | int) + 5) }}:00
+# Also run hourly to keep metrics fresh
+OnCalendar=*-*-* *:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

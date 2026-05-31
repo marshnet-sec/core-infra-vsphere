@@ -1,0 +1,41 @@
+---
+# roles/monitoring_client/tasks/backup_metrics.yml
+# Exports Restic backup metrics to Prometheus via Node Exporter textfile collector
+
+- name: Template Restic metrics exporter script
+  template:
+    src: restic-metrics.sh.j2
+    dest: /usr/local/bin/restic-metrics.sh
+    mode: '0755'
+  become: yes
+
+- name: Template Restic metrics systemd service
+  template:
+    src: restic-metrics.service.j2
+    dest: /etc/systemd/system/restic-metrics.service
+    mode: '0644'
+  become: yes
+  notify: Reload systemd
+
+- name: Template Restic metrics systemd timer
+  template:
+    src: restic-metrics.timer.j2
+    dest: /etc/systemd/system/restic-metrics.timer
+    mode: '0644'
+  become: yes
+  notify: Reload systemd
+
+- name: Enable and start Restic metrics timer
+  systemd:
+    name: restic-metrics.timer
+    state: started
+    enabled: yes
+    daemon_reload: yes
+  become: yes
+
+- name: Run initial metrics collection if no metrics file exists
+  shell: /usr/local/bin/restic-metrics.sh
+  args:
+    creates: "{{ node_exporter_textfile_dir }}/restic_backup.prom"
+  become: yes
+  ignore_errors: true

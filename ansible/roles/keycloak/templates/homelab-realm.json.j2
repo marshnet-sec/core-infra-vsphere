@@ -1,0 +1,76 @@
+{
+  {# Managed by Ansible. Imported by Keycloak on first boot only
+     (--import-realm). Subsequent edits here have no effect on a running
+     Keycloak — use the admin UI or kcadm.sh. See keycloak-server.md.
+     Note: Keycloak's RealmRepresentation uses Jackson with
+     FAIL_ON_UNKNOWN_PROPERTIES, so stray fields like `_comment` at the
+     top level abort the import. Keep non-schema notes in Jinja comments
+     like this one — they don't survive into the rendered JSON. #}
+  "realm": "{{ keycloak_realm_name }}",
+  "displayName": "{{ keycloak_realm_display_name }}",
+  "enabled": true,
+  "registrationAllowed": false,
+  "resetPasswordAllowed": true,
+  "rememberMe": true,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "sslRequired": "external",
+  "accessTokenLifespan": 300,
+  "ssoSessionIdleTimeout": 1800,
+  "ssoSessionMaxLifespan": 36000,
+  "roles": {
+    "realm": [
+      { "name": "admin",  "description": "Full administrative access across all SSO-integrated apps" },
+      { "name": "editor", "description": "Write access in apps that support role-based permissions (e.g. Grafana Editor)" },
+      { "name": "viewer", "description": "Read-only access where supported (e.g. Grafana Viewer)" }
+    ]
+  },
+  "defaultRoles": ["viewer"],
+  "clients": [
+{% for c in keycloak_clients %}
+    {
+      "clientId": "{{ c.id }}",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "secret": "{{ c.secret }}",
+      "rootUrl": "{{ c.root_url }}",
+      "baseUrl": "{{ c.root_url }}",
+      "redirectUris": {{ c.redirect_uris | to_json }},
+      "webOrigins": ["+"],
+      "attributes": {
+        "post.logout.redirect.uris": "{{ (c.post_logout_redirect_uris | default(['+'])) | join('##') }}"
+      },
+      "defaultClientScopes": ["web-origins", "profile", "roles", "email"],
+      "optionalClientScopes": ["address", "phone", "offline_access", "microprofile-jwt"],
+      {# Audience mapper — forces Keycloak to include this client's own
+         clientId in the access_token `aud` claim. Without it, the default
+         `aud` is [account, realm-management] and consumers that validate
+         audience (notably oauth2-proxy) reject the token with:
+           "audience from claim aud with value [realm-management account]
+            does not match with any of allowed audiences"
+         We set it per-client (not via a shared scope) so each client's
+         token has ONLY its own clientId in aud — a token issued for
+         oauth2-proxy-prometheus cannot be replayed against oauth2-proxy-alertmanager. #}
+      "protocolMappers": [
+        {
+          "name": "audience-{{ c.id }}",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "{{ c.id }}",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    }{% if not loop.last %},{% endif %}
+
+{% endfor %}
+  ]
+}

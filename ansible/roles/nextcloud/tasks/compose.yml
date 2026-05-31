@@ -1,0 +1,68 @@
+# roles/nextcloud/tasks/compose.yml
+---
+- name: Render docker-compose.yml
+  template:
+    src: docker-compose.yml.j2
+    dest: "{{ nextcloud_base_dir }}/docker-compose.yml"
+    mode: '0640'
+  become: yes
+  notify: Restart Nextcloud stack
+
+- name: Render .env file
+  template:
+    src: env.j2
+    dest: "{{ nextcloud_base_dir }}/.env"
+    mode: '0600'
+  become: yes
+  notify: Restart Nextcloud stack
+
+- name: Render nginx.conf
+  template:
+    src: nginx.conf.j2
+    dest: "{{ nextcloud_nginx_dir }}/nginx.conf"
+    mode: '0644'
+  become: yes
+  notify: Restart Nextcloud stack
+
+# Drop an extra config fragment into Nextcloud's config dir. Nextcloud merges
+# any *.config.php in /var/www/html/config over its main config.php on load,
+# so this survives upgrades and is picked up without running `occ`. Owner is
+# 82:82 (www-data inside the fpm-alpine image) so PHP can read it.
+- name: Render Nextcloud proxy.config.php
+  template:
+    src: proxy.config.php.j2
+    dest: "{{ nextcloud_config_dir }}/proxy.config.php"
+    owner: '82'
+    group: '82'
+    mode: '0640'
+  become: yes
+  notify: Restart Nextcloud stack
+
+- name: Start Nextcloud stack
+  command: docker compose up -d
+  args:
+    chdir: "{{ nextcloud_base_dir }}"
+  become: yes
+  register: compose_up
+  changed_when: "'Started' in compose_up.stdout or 'Created' in compose_up.stdout or 'Recreated' in compose_up.stdout"
+
+# The "Restart Nextcloud stack" handler runs `docker compose up -d --force-recreate`
+# at the end of the play. If the entrypoint's initial `occ maintenance:install`
+# is still in flight when that fires, the app container is killed mid-install —
+# config.php is written but `installed => true` never lands, and on restart
+# the entrypoint sees version.php in /var/www/html and skips the install block
+# entirely (installed_version is no longer "0.0.0.0"). Wait for install to
+# finish here so any subsequent recreate is a no-op replay against a fully
+# installed instance.
+- name: Wait for Nextcloud install to finish
+  uri:
+    url: "http://127.0.0.1:{{ nextcloud_http_port }}/status.php"
+    return_content: yes
+    status_code: 200
+    headers:
+      Host: "{{ nextcloud_trusted_domain }}"
+  register: nc_install_status
+  retries: 60
+  delay: 5
+  until: nc_install_status.status == 200 and (nc_install_status.json.installed | default(false))
+  become: yes

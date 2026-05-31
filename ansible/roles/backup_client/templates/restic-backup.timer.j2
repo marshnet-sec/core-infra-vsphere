@@ -1,0 +1,15 @@
+# Systemd timer for Restic backup — {{ inventory_hostname }}
+# Managed by Ansible — do not edit manually
+[Unit]
+Description=Daily Restic Backup Timer — {{ backup_bucket }}
+Requires=restic-backup.service
+
+[Timer]
+# Runs daily at 01:{{ backup_timer_offset }}
+# Staggered per-stack to avoid concurrent MinIO load
+OnCalendar=*-*-* 01:{{ backup_timer_offset }}:00
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,104 @@
+<!--
+  Wazuh Agent configuration
+  Managed by Ansible — do not edit manually
+  Host: {{ inventory_hostname }}
+-->
+<ossec_config>
+  <!-- Manager connection -->
+  <client>
+    <server>
+      <address>{{ wazuh_manager_address }}</address>
+      <port>{{ wazuh_agent_port }}</port>
+      <protocol>tcp</protocol>
+    </server>
+    <enrollment>
+      <enabled>yes</enabled>
+      <manager_address>{{ wazuh_manager_address }}</manager_address>
+      <port>1515</port>
+      <agent_name>{{ inventory_hostname }}</agent_name>
+      <groups>{{ monitoring_wazuh_groups }}</groups>
+    </enrollment>
+    <notify_time>10</notify_time>
+    <time-reconnect>60</time-reconnect>
+  </client>
+
+  <!-- File integrity monitoring -->
+  <syscheck>
+    <disabled>no</disabled>
+    <frequency>43200</frequency>
+    <scan_on_start>yes</scan_on_start>
+
+    <!-- Default monitored paths -->
+{% for path in monitoring_fim_paths %}
+    <directories check_all="yes" realtime="yes">{{ path }}</directories>
+{% endfor %}
+
+    <!-- Stack-specific monitored paths -->
+{% for path in monitoring_fim_extra_paths %}
+    <directories check_all="yes" realtime="yes">{{ path }}</directories>
+{% endfor %}
+
+    <ignore>/etc/mtab</ignore>
+    <ignore>/etc/hosts.deny</ignore>
+    <ignore>/etc/random-seed</ignore>
+    <ignore>/etc/adjtime</ignore>
+    <skip_nfs>yes</skip_nfs>
+    <skip_dev>yes</skip_dev>
+    <skip_proc>yes</skip_proc>
+    <skip_sys>yes</skip_sys>
+  </syscheck>
+
+  <!-- Rootcheck -->
+  <rootcheck>
+    <disabled>no</disabled>
+    <check_files>yes</check_files>
+    <check_trojans>yes</check_trojans>
+    <check_dev>yes</check_dev>
+    <check_sys>yes</check_sys>
+    <check_pids>yes</check_pids>
+    <check_ports>yes</check_ports>
+    <check_if>yes</check_if>
+    <frequency>43200</frequency>
+    <skip_nfs>yes</skip_nfs>
+  </rootcheck>
+
+  <!-- Log collection -->
+{% for logfile in monitoring_log_files %}
+  <localfile>
+    <log_format>{{ logfile.format }}</log_format>
+    <location>{{ logfile.location }}</location>
+  </localfile>
+{% endfor %}
+
+{% for logfile in monitoring_log_extra_files %}
+  <localfile>
+    <log_format>{{ logfile.format }}</log_format>
+    <location>{{ logfile.location }}</location>
+  </localfile>
+{% endfor %}
+
+  <!-- Systemd journal collection -->
+  <localfile>
+    <log_format>journald</log_format>
+    <location>journald</location>
+  </localfile>
+
+  <!-- Active response -->
+  <active-response>
+    <disabled>no</disabled>
+  </active-response>
+
+  <!-- Vulnerability detection (agent-side) -->
+  <wodle name="syscollector">
+    <disabled>no</disabled>
+    <interval>1h</interval>
+    <scan_on_start>yes</scan_on_start>
+    <packages>yes</packages>
+    <os>yes</os>
+    <hardware>yes</hardware>
+    <network>yes</network>
+    <ports all="no">yes</ports>
+    <processes>yes</processes>
+    <hotfixes>yes</hotfixes>
+  </wodle>
+</ossec_config>

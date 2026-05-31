@@ -1,0 +1,7 @@
+# roles/unifi_controller/tasks/main.yml
+---
+- name: Install UniFi OS Server dependencies
+  include_tasks: install.yml
+
+- name: Configure firewall for UniFi services
+  include_tasks: firewall.yml

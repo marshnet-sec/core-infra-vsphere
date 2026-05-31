@@ -1,0 +1,17 @@
+---
+# vault.yml — Configure the Vault-Server (Docker Compose: HashiCorp Vault,
+# single-node, Raft storage). Secrets backbone for Ansible/Terraform/CI.
+# TLS terminates at Caddy on the Provisioner; Vault is HTTP-only on the VLAN.
+#
+# Brownfield-safe: does NOT touch any other stack. Existing stacks keep
+# reading secrets.env until you migrate via scripts/vault-migrate-secrets.sh
+# (see docs/runbooks/secrets-migration.md).
+- name: Configure Vault Server
+  hosts: stack_vault
+  become: true
+  roles:
+    - common
+    - vault
+    - monitoring_client
+    - crowdsec_agent
+    - backup_client

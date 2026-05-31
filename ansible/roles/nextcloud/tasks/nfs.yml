@@ -1,0 +1,54 @@
+# roles/nextcloud/tasks/nfs.yml
+# Mount the TrueNAS NFS share that holds Nextcloud user data.
+# Share: /mnt/POOL01/nextcloud (UID/GID 1007).
+---
+- name: Update apt cache for NFS packages
+  apt:
+    update_cache: yes
+    cache_valid_time: 3600
+  become: yes
+
+- name: Install NFS client packages
+  apt:
+    name:
+      - nfs-common
+    state: present
+  become: yes
+
+- name: Ensure rpcbind is running
+  systemd:
+    name: rpcbind
+    state: started
+    enabled: yes
+  become: yes
+
+- name: Create NFS mount point
+  file:
+    path: "{{ nfs_mount_point }}"
+    state: directory
+    mode: '0755'
+  become: yes
+
+- name: Mount Nextcloud NFS share
+  ansible.posix.mount:
+    path: "{{ nfs_mount_point }}"
+    src: "{{ truenas_ip }}:{{ truenas_nfs_share }}"
+    fstype: nfs
+    opts: "{{ nfs_mount_options }}"
+    state: mounted
+  become: yes
+
+- name: Verify NFS mount is accessible
+  stat:
+    path: "{{ nfs_mount_point }}"
+  register: nfs_check
+  become: yes
+
+- name: Fail if NFS mount is not accessible
+  fail:
+    msg: "NFS mount at {{ nfs_mount_point }} is not accessible. Check TrueNAS NFS export for {{ truenas_nfs_share }}."
+  when: not nfs_check.stat.exists
+
+- name: Display NFS mount status
+  debug:
+    msg: "NFS mount successful: {{ truenas_ip }}:{{ truenas_nfs_share }} → {{ nfs_mount_point }}"

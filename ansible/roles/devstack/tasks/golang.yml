@@ -1,0 +1,62 @@
+# roles/devstack/tasks/golang.yml
+# Installs Go programming language
+---
+- name: Check if Go is already installed
+  command: /usr/local/go/bin/go version
+  register: go_check
+  changed_when: false
+  failed_when: false
+
+- name: Set Go architecture
+  set_fact:
+    go_arch: "{{ 'amd64' if ansible_facts['architecture'] == 'x86_64' else 'arm64' }}"
+
+- name: Download Go {{ go_version }}
+  shell: "curl -fsSL https://go.dev/dl/go{{ go_version }}.linux-{{ go_arch }}.tar.gz -o /tmp/go{{ go_version }}.tar.gz"
+  args:
+    creates: "/tmp/go{{ go_version }}.tar.gz"
+  become: yes
+  when: go_check.rc != 0
+
+- name: Remove existing Go installation
+  file:
+    path: /usr/local/go
+    state: absent
+  become: yes
+  when: go_check.rc != 0
+
+- name: Extract Go to /usr/local
+  unarchive:
+    src: "/tmp/go{{ go_version }}.tar.gz"
+    dest: /usr/local
+    remote_src: yes
+  become: yes
+  when: go_check.rc != 0
+
+- name: Create Go workspace directories
+  file:
+    path: "{{ devstack_home }}/go/{{ item }}"
+    state: directory
+    owner: "{{ devstack_user }}"
+    group: "{{ devstack_group }}"
+    mode: '0755'
+  loop:
+    - bin
+    - src
+    - pkg
+  become: yes
+
+- name: Clean up Go archive
+  file:
+    path: "/tmp/go{{ go_version }}.tar.gz"
+    state: absent
+  become: yes
+
+- name: Verify Go installation
+  command: /usr/local/go/bin/go version
+  register: go_version_check
+  changed_when: false
+
+- name: Display Go version
+  debug:
+    msg: "{{ go_version_check.stdout }}"

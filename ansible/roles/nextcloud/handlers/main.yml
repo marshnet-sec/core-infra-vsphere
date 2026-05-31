@@ -1,0 +1,31 @@
+---
+# roles/nextcloud/handlers/main.yml
+- name: Restart Docker
+  systemd:
+    name: docker
+    state: restarted
+  become: yes
+
+- name: Wait for Docker to be ready
+  command: docker info
+  register: docker_info
+  until: docker_info.rc == 0
+  retries: 12
+  delay: 5
+  become: yes
+  listen: "Restart Docker"
+
+- name: Restart Nextcloud stack
+  command: docker compose up -d --force-recreate --remove-orphans
+  args:
+    chdir: "{{ nextcloud_base_dir }}"
+  become: yes
+  register: compose_result
+  retries: 3
+  delay: 5
+  until: compose_result.rc == 0
+
+# No separate "Reload nginx" handler: nginx.conf changes notify "Restart
+# Nextcloud stack" instead. `docker exec nginx -s reload` raced with compose
+# recreate and Docker reports .State.Running=true even while the container
+# is still restarting from a config error, so a reload loop wasn't reliable.

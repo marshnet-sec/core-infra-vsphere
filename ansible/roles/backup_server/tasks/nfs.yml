@@ -1,0 +1,134 @@
+---
+# roles/backup_server/tasks/nfs.yml
+# Mounts the TrueNAS backup NFS share — follows the same NFS-mount pattern
+# used by other roles, but uses backup_nas_* variables and different
+# UID/GID credentials.
+
+- name: Update apt cache for NFS packages
+  apt:
+    update_cache: yes
+    cache_valid_time: 3600
+  become: yes
+
+- name: Detect Debian version
+  command: cat /etc/debian_version
+  register: debian_version
+  changed_when: false
+
+- name: Install NFS client packages
+  apt:
+    name:
+      - nfs-common
+    state: present
+  become: yes
+  register: nfs_apt_result
+  retries: 3
+  delay: 10
+  until: nfs_apt_result is success
+  ignore_errors: yes
+
+- name: Handle nfs-common installation failure
+  block:
+    - name: Search for available NFS packages
+      shell: apt-cache search nfs | head -20
+      register: nfs_search
+      changed_when: false
+
+    - name: Display available NFS packages
+      debug:
+        msg: "Available NFS packages: {{ nfs_search.stdout_lines }}"
+
+    - name: Check repository configuration
+      shell: grep -E "^deb " /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || echo "No repositories found"
+      register: repo_check
+      changed_when: false
+
+    - name: Attempt to fix repositories for Debian 13 (Trixie)
+      block:
+        - name: Backup existing sources.list
+          copy:
+            src: /etc/apt/sources.list
+            dest: /etc/apt/sources.list.backup
+            remote_src: yes
+          become: yes
+
+        - name: Configure proper Debian Trixie repositories
+          copy:
+            dest: /etc/apt/sources.list
+            content: |
+              deb http://deb.debian.org/debian trixie main contrib non-free non-free-firmware
+              deb http://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware
+              deb http://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
+            mode: '0644'
+          become: yes
+          when: debian_version.stdout is match('^13.*')
+
+        - name: Update apt cache with new repositories
+          apt:
+            update_cache: yes
+          become: yes
+
+        - name: Retry nfs-common installation
+          apt:
+            name:
+              - nfs-common
+            state: present
+          become: yes
+          register: nfs_retry_result
+      when: debian_version.stdout is match('^13.*')
+
+    - name: Fail if still cannot install nfs-common
+      fail:
+        msg: |
+          Failed to install nfs-common even after repository fix.
+          Debian version: {{ debian_version.stdout }}
+          Available NFS packages: {{ nfs_search.stdout_lines | default('none found') }}
+          Repositories: {{ repo_check.stdout_lines }}
+      when: nfs_retry_result is defined and nfs_retry_result is failed
+  when: nfs_apt_result is failed
+
+- name: Ensure rpcbind is running
+  systemd:
+    name: rpcbind
+    state: started
+    enabled: yes
+  become: yes
+
+- name: Create NFS backup mount point
+  file:
+    path: "{{ backup_nfs_mount_point }}"
+    state: directory
+  become: yes
+
+- name: Add NFS backup mount to fstab
+  lineinfile:
+    path: /etc/fstab
+    line: "{{ backup_nas_ip }}:{{ backup_nas_share }} {{ backup_nfs_mount_point }} nfs {{ backup_nfs_mount_opts }} 0 0"
+    state: present
+    backup: yes
+  become: yes
+
+- name: Mount NFS backup share
+  ansible.posix.mount:
+    path: "{{ backup_nfs_mount_point }}"
+    src: "{{ backup_nas_ip }}:{{ backup_nas_share }}"
+    fstype: nfs
+    opts: "{{ backup_nfs_mount_opts }}"
+    state: mounted
+  become: yes
+
+- name: Verify NFS backup mount is accessible
+  stat:
+    path: "{{ backup_nfs_mount_point }}"
+  register: nfs_backup_check
+  become: yes
+
+- name: Fail if NFS backup mount is not accessible
+  fail:
+    msg: "NFS backup mount at {{ backup_nfs_mount_point }} is not accessible. Check TrueNAS NFS export for {{ backup_nas_share }}."
+  when: not nfs_backup_check.stat.exists
+
+- name: Display NFS backup mount status
+  debug:
+    msg: "NFS backup mount successful: {{ backup_nfs_mount_point }} ({{ backup_nas_ip }}:{{ backup_nas_share }})"
+  when: nfs_backup_check.stat.exists

@@ -1,0 +1,35 @@
+---
+# roles/monitoring_server/tasks/blackbox.yml — Deploy Blackbox Exporter for endpoint probing
+
+- name: Create Blackbox Exporter config directory
+  file:
+    path: "{{ monitoring_base_dir }}/config/blackbox"
+    state: directory
+    mode: '0755'
+  become: yes
+
+- name: Template Blackbox Exporter configuration
+  template:
+    src: blackbox.yml.j2
+    dest: "{{ monitoring_base_dir }}/config/blackbox/blackbox.yml"
+    mode: '0644'
+  become: yes
+  notify: Restart Blackbox
+
+- name: Ensure Blackbox Exporter container is running (part of monitoring compose)
+  # Scope to blackbox-exporter only — see prometheus.yml for rationale.
+  shell: docker compose up -d blackbox-exporter
+  args:
+    chdir: "{{ monitoring_base_dir }}"
+  become: yes
+  changed_when: false
+
+- name: Wait for Blackbox Exporter to be ready
+  uri:
+    url: "http://localhost:{{ blackbox_exporter_port }}/"
+    method: GET
+    status_code: 200
+  register: blackbox_health
+  retries: 6
+  delay: 5
+  until: blackbox_health.status == 200

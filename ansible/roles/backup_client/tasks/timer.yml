@@ -1,0 +1,50 @@
+---
+# roles/backup_client/tasks/timer.yml
+# Installs a systemd service + timer to run Restic backups on a schedule.
+# Timer fires daily at 01:{{ backup_timer_offset }} — stagger per-stack to avoid
+# hammering MinIO simultaneously.
+
+- name: Install Restic backup systemd service
+  template:
+    src: restic-backup.service.j2
+    dest: /etc/systemd/system/restic-backup.service
+    owner: root
+    group: root
+    mode: '0644'
+  become: yes
+  notify: Reload systemd
+
+- name: Install Restic backup systemd timer
+  template:
+    src: restic-backup.timer.j2
+    dest: /etc/systemd/system/restic-backup.timer
+    owner: root
+    group: root
+    mode: '0644'
+  become: yes
+  notify: Reload systemd
+
+- name: Enable and start Restic backup timer
+  systemd:
+    name: restic-backup.timer
+    daemon_reload: yes
+    enabled: yes
+    state: started
+  become: yes
+
+- name: Check for existing Restic snapshots
+  shell: "env $(grep -v '^#' {{ restic_env_file }} | xargs) {{ restic_bin }} snapshots --json"
+  register: restic_snapshots
+  changed_when: false
+  become: yes
+
+- name: Run initial Restic backup now (no snapshots yet)
+  systemd:
+    name: restic-backup.service
+    state: started
+  become: yes
+  when: (restic_snapshots.stdout | from_json | length) == 0
+
+- name: Display timer schedule
+  debug:
+    msg: "Restic backup timer enabled — runs daily at 01:{{ backup_timer_offset }} → {{ restic_repo }}"

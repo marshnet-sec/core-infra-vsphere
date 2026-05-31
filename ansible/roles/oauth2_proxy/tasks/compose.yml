@@ -1,0 +1,65 @@
+---
+# Renders the compose file with one oauth2-proxy service per entry in
+# forward_auth_services. An empty list renders a compose with zero
+# services, which `docker compose up -d` happily accepts and `--remove-orphans`
+# on the next run will clean up any lingering containers from services
+# that were just disabled.
+
+- name: Fail early if any enabled service is missing its Keycloak client secret
+  # Fail loudly rather than letting a blank secret propagate into the
+  # container — oauth2-proxy would start, fail the Keycloak client_secret
+  # check on the first login, and surface a confusing "invalid_client"
+  # error to the user. Easier to catch here.
+  assert:
+    that:
+      - oauth2_proxy_catalog[item].client_secret | length > 0
+    fail_msg: >-
+      Service '{{ item }}' is enabled in forward_auth_services but its
+      Keycloak client secret (KEYCLOAK_CLIENT_SECRET_OAUTH2_PROXY_{{ item | upper }})
+      is blank. Generate with `openssl rand -base64 32`, set in both
+      secrets.env AND Keycloak (homelab realm → Clients →
+      oauth2-proxy-{{ item }} → Credentials), then re-run.
+  loop: "{{ forward_auth_services }}"
+
+- name: Render oauth2-proxy docker-compose.yml
+  template:
+    src: docker-compose.yml.j2
+    dest: "{{ oauth2_proxy_compose_file }}"
+    owner: root
+    group: root
+    mode: '0640'
+  become: yes
+  register: oauth2_proxy_compose_render
+  notify: Restart oauth2-proxy stack
+  
+  # If forward_auth_services is empty, bring the whole stack down so no
+# container lingers. `down` on a project with zero services is a no-op.
+- name: Tear down oauth2-proxy stack when no services are enabled
+  command: docker compose down --remove-orphans
+  args:
+    chdir: "{{ oauth2_proxy_base_dir }}"
+  become: yes
+  when: forward_auth_services | length == 0
+
+# Always run `up -d --remove-orphans` — this is the line that actually
+# stops containers for services that were just removed from
+# forward_auth_services (the `--remove-orphans` flag deletes any service
+# in the compose project that isn't in the rendered file anymore).
+- name: Apply oauth2-proxy compose (creates/removes containers per forward_auth_services)
+  command: docker compose up -d --remove-orphans
+  args:
+    chdir: "{{ oauth2_proxy_base_dir }}"
+  become: yes
+  changed_when: false
+  when: forward_auth_services | length > 0
+
+# Housekeeping. `--remove-orphans` deletes containers but leaves their
+# images. Across many toggles or an oauth2-proxy version bump in
+# versions.env, old image tags accumulate. `prune -f` (no `-a`) only
+# removes images with no tag and no container reference — never deletes
+# the image any running oauth2-proxy is using. Same pattern as the
+# Caddy role; see roles/caddy/tasks/caddy.yml.
+- name: Prune dangling Docker images
+  command: docker image prune -f
+  become: yes
+  changed_when: false

@@ -1,0 +1,40 @@
+---
+# group_vars/stack_vaultwarden/main.yml
+# Variables for the Vaultwarden-Server stack (stack_vaultwarden group).
+
+# ── Monitoring client ──────────────────────────────────────────────────────────
+monitoring_has_docker: true
+monitoring_wazuh_groups: "default,vaultwarden"
+monitoring_fim_extra_paths:
+  # The SQLite DB and Vaultwarden config dir — anybody touching these
+  # outside of the running container is either the operator or an actor
+  # we want Wazuh to alert on.
+  - /opt/vaultwarden/data
+monitoring_log_extra_files:
+  - { format: "syslog", location: "/var/log/docker.log" }
+
+# ── Backup client ──────────────────────────────────────────────────────────────
+# SQLite DB (db.sqlite3), attachments/, sends/, icons/, attachments/, rsa_key.*.
+# The pre-hook takes a consistent SQLite snapshot via `.backup` before
+# restic walks the data dir — without it, we'd risk a half-written page.
+backup_bucket:        "stack-vaultwarden"
+backup_timer_offset:  "10"   # 01:10 daily — after vault (55→05)
+backup_paths:
+  - /opt/vaultwarden/data
+  - /opt/vaultwarden/backups
+
+# Pre-hook: copy the live SQLite DB into backups/ via the .backup pragma
+# (atomic, locks the WAL briefly, no half-page risk). The dash prefix on
+# ExecStartPre in the timer template means a failure here doesn't abort
+# the restic run — operator sees the failure via journald → Wazuh.
+backup_pre_hook: >-
+  /bin/sh -c '
+    if [ -f /opt/vaultwarden/data/db.sqlite3 ]; then
+      sqlite3 /opt/vaultwarden/data/db.sqlite3 ".backup /opt/vaultwarden/backups/db.sqlite3.bak";
+      ls -1tr /opt/vaultwarden/backups/db.sqlite3.bak.* 2>/dev/null | head -n -3 | xargs -r rm -f;
+    fi
+  '
+
+firewall_lockdown_enabled: true
+
+vaultwarden_oidc_enabled: true

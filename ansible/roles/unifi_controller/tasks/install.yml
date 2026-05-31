@@ -1,0 +1,88 @@
+# roles/unifi_controller/tasks/install.yml
+---
+# UniFi OS Server is distributed as a single self-extracting installer binary
+# from fw-download.ubnt.com.  The installer:
+#   - installs podman containers for the controller + MongoDB
+#   - creates a uosserver systemd unit
+#   - drops its state under /data (managed inside the containers)
+#
+# Idempotency: if the uosserver systemd unit is already present we assume the
+# installer has run and skip it.  To upgrade, bump UNIFI_OS_SERVER_URL in
+# versions.env and remove /etc/systemd/system/uosserver.service before re-running.
+
+- name: Install UniFi OS Server runtime dependencies
+  apt:
+    name: "{{ unifi_os_server_packages }}"
+    state: present
+    update_cache: yes
+  become: yes
+
+- name: Check if UniFi OS Server is already installed
+  stat:
+    path: /etc/systemd/system/{{ unifi_os_server_service }}.service
+  register: uosserver_unit
+  become: yes
+
+- name: Create installer source directory
+  file:
+    path: "{{ unifi_os_server_src_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  become: yes
+  when: not uosserver_unit.stat.exists
+
+- name: Derive installer filename from URL
+  set_fact:
+    unifi_os_server_installer: "{{ unifi_os_server_src_dir }}/{{ unifi_os_server_url | basename }}"
+  when: not uosserver_unit.stat.exists
+
+- name: Download UniFi OS Server installer
+  get_url:
+    url: "{{ unifi_os_server_url }}"
+    dest: "{{ unifi_os_server_installer }}"
+    mode: '0755'
+    timeout: 120
+  become: yes
+  when: not uosserver_unit.stat.exists
+
+- name: Run UniFi OS Server installer (auto-confirm)
+  # The installer prompts "Do you want to proceed? [yes/no]" — feed 'yes'.
+  shell: |
+    yes yes | "{{ unifi_os_server_installer }}"
+  args:
+    creates: /etc/systemd/system/{{ unifi_os_server_service }}.service
+  become: yes
+  register: unifi_install
+  when: not uosserver_unit.stat.exists
+
+- name: Show installer output (last 40 lines)
+  debug:
+    msg: "{{ unifi_install.stdout_lines[-40:] | default([]) }}"
+  when:
+    - not uosserver_unit.stat.exists
+    - unifi_install.stdout_lines is defined
+
+- name: Ensure UniFi OS Server systemd service is enabled and running
+  systemd:
+    name: "{{ unifi_os_server_service }}"
+    state: started
+    enabled: yes
+    daemon_reload: yes
+  become: yes
+
+- name: Wait for UniFi OS Server web UI to respond
+  wait_for:
+    host: 127.0.0.1
+    port: "{{ unifi_web_port }}"
+    timeout: 300
+    delay: 10
+  become: yes
+
+- name: Display UniFi Controller access information
+  debug:
+    msg: |
+      UniFi OS Server is running.
+      Web UI: https://{{ ansible_facts['default_ipv4']['address'] }}:{{ unifi_web_port }}/
+      Complete first-run setup in the browser to adopt your Wi-Fi APs.

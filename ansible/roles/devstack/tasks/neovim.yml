@@ -1,0 +1,59 @@
+# roles/devstack/tasks/neovim.yml
+# Installs Neovim from the official GitHub releases
+---
+- name: Check if Neovim is already installed
+  command: nvim --version
+  register: nvim_check
+  changed_when: false
+  failed_when: false
+
+- name: Download Neovim appimage
+  shell: "curl -fsSL https://github.com/neovim/neovim/releases/latest/download/nvim-linux-x86_64.appimage -o /tmp/nvim.appimage && chmod 755 /tmp/nvim.appimage"
+  args:
+    creates: /tmp/nvim.appimage
+  become: yes
+  when: nvim_check.rc != 0
+
+- name: Extract Neovim appimage
+  shell: |
+    cd /tmp
+    chmod +x nvim.appimage
+    ./nvim.appimage --appimage-extract
+    mv squashfs-root /opt/nvim
+  args:
+    creates: /opt/nvim
+  become: yes
+  when: nvim_check.rc != 0
+
+- name: Create Neovim symlink
+  file:
+    src: /opt/nvim/AppRun
+    dest: /usr/local/bin/nvim
+    state: link
+    force: yes
+  become: yes
+
+- name: Clean up Neovim appimage
+  file:
+    path: /tmp/nvim.appimage
+    state: absent
+  become: yes
+
+- name: Create Neovim config directory
+  file:
+    path: "{{ devstack_home }}/.config/nvim"
+    state: directory
+    owner: "{{ devstack_user }}"
+    group: "{{ devstack_group }}"
+    mode: '0755'
+  become: yes
+
+- name: Verify Neovim installation
+  command: /usr/local/bin/nvim --version
+  register: nvim_version_check
+  changed_when: false
+  failed_when: false
+
+- name: Display Neovim version
+  debug:
+    msg: "{{ nvim_version_check.stdout_lines[0] | default('Neovim installed') }}"

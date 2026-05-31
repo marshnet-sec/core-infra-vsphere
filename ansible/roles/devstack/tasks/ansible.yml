@@ -1,0 +1,50 @@
+# roles/devstack/tasks/ansible.yml
+# Installs Ansible via pip in a virtualenv for version isolation
+---
+- name: Create Ansible virtualenv directory
+  file:
+    path: "{{ devstack_home }}/.ansible-venv"
+    state: directory
+    owner: "{{ devstack_user }}"
+    group: "{{ devstack_group }}"
+    mode: '0755'
+  become: yes
+
+- name: Install Ansible {{ ansible_version }} and tooling in virtualenv
+  pip:
+    name: "{{ ansible_pip_packages }}"
+    virtualenv: "{{ devstack_home }}/.ansible-venv"
+    virtualenv_command: python3 -m venv
+    state: present
+  become: yes
+  become_user: "{{ devstack_user }}"
+
+- name: Create symlinks for Ansible binaries
+  file:
+    src: "{{ devstack_home }}/.ansible-venv/bin/{{ item }}"
+    dest: "/usr/local/bin/{{ item }}"
+    state: link
+    force: yes
+  loop:
+    - ansible
+    - ansible-playbook
+    - ansible-galaxy
+    - ansible-vault
+    - ansible-lint
+  become: yes
+
+- name: Verify Ansible installation
+  command: /usr/local/bin/ansible --version
+  register: ansible_version_check
+  changed_when: false
+
+- name: Display Ansible version
+  debug:
+    msg: "{{ ansible_version_check.stdout_lines[0] }}"
+
+- name: Install Ansible community.general collection
+  command: "{{ devstack_home }}/.ansible-venv/bin/ansible-galaxy collection install community.general"
+  become: yes
+  become_user: "{{ devstack_user }}"
+  register: galaxy_result
+  changed_when: "'was installed' in galaxy_result.stdout"

@@ -1,0 +1,11 @@
+---
+# dev.yml — Configure the Dev-Server VM
+- name: Configure Dev Workstation
+  hosts: stack_dev
+  become: true
+  roles:
+    - common
+    - devstack
+    - monitoring_client
+    - crowdsec_agent
+    - backup_client

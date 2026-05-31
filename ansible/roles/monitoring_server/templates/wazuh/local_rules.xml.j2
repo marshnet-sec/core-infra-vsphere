@@ -1,0 +1,209 @@
+<!--
+  Wazuh custom rules for Homelab infrastructure
+  Managed by Ansible — do not edit manually
+
+  Rule ID ranges:
+    100000-100099  SSH security
+    100100-100199  Backup monitoring
+    100200-100299  Docker monitoring
+    100300-100399  System health
+    100400-100499  Service monitoring
+    100500-100599  Firewall monitoring
+    100600-100699  Package management
+-->
+
+<group name="local,homelab,">
+
+  <!-- ═══════════════════════════════════════════════════════════════════════
+       SSH SECURITY (100000-100099)
+       ═══════════════════════════════════════════════════════════════════════ -->
+
+  <rule id="100001" level="10" frequency="5" timeframe="120">
+    <if_matched_sid>5710</if_matched_sid>
+    <description>SSH brute force attack detected (5+ failures in 2 minutes)</description>
+    <group>authentication_failures,ssh,</group>
+  </rule>
+
+  <rule id="100002" level="8">
+    <if_sid>5715</if_sid>
+    <description>SSH login from unusual source IP</description>
+    <group>authentication_success,ssh,</group>
+  </rule>
+
+  <rule id="100003" level="5">
+    <if_sid>5501</if_sid>
+    <description>SSH login successful</description>
+    <group>authentication_success,ssh,</group>
+  </rule>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════
+       BACKUP MONITORING (100100-100199)
+       ═══════════════════════════════════════════════════════════════════════ -->
+
+  <rule id="100100" level="12">
+    <decoded_as>json</decoded_as>
+    <field name="UNIT">restic-backup.service</field>
+    <match>Failed|error|fatal</match>
+    <description>Restic backup job failed: $(UNIT)</description>
+    <group>backup,failure,</group>
+  </rule>
+
+  <rule id="100101" level="3">
+    <decoded_as>json</decoded_as>
+    <field name="UNIT">restic-backup.service</field>
+    <match>snapshot.*saved</match>
+    <description>Restic backup completed successfully</description>
+    <group>backup,success,</group>
+  </rule>
+
+  <rule id="100102" level="10">
+    <decoded_as>json</decoded_as>
+    <match>rclone.*error|rclone.*failed</match>
+    <description>Rclone sync job failed</description>
+    <group>backup,rclone,failure,</group>
+  </rule>
+
+  <rule id="100103" level="3">
+    <decoded_as>json</decoded_as>
+    <match>rclone.*Transferred.*Elapsed</match>
+    <description>Rclone sync completed successfully</description>
+    <group>backup,rclone,success,</group>
+  </rule>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════
+       DOCKER MONITORING (100200-100299)
+       ═══════════════════════════════════════════════════════════════════════ -->
+
+  <rule id="100200" level="10">
+    <decoded_as>json</decoded_as>
+    <match>container.*died|container.*kill|container.*oom</match>
+    <description>Docker container crashed or killed</description>
+    <group>docker,container_crash,</group>
+  </rule>
+
+  <rule id="100201" level="5">
+    <decoded_as>json</decoded_as>
+    <match>container.*restart</match>
+    <description>Docker container restarted</description>
+    <group>docker,container_restart,</group>
+  </rule>
+
+  <rule id="100202" level="8" frequency="3" timeframe="300">
+    <if_matched_sid>100201</if_matched_sid>
+    <description>Docker container restart loop detected (3+ restarts in 5 minutes)</description>
+    <group>docker,container_restart_loop,</group>
+  </rule>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════
+       SYSTEM HEALTH (100300-100399)
+       ═══════════════════════════════════════════════════════════════════════ -->
+
+  <rule id="100300" level="10">
+    <decoded_as>json</decoded_as>
+    <match>No space left on device</match>
+    <description>Disk space exhausted</description>
+    <group>system,disk_full,</group>
+  </rule>
+
+  <rule id="100301" level="8">
+    <decoded_as>json</decoded_as>
+    <match>Out of memory|oom-killer</match>
+    <description>Out of memory condition detected (OOM killer invoked)</description>
+    <group>system,oom,</group>
+  </rule>
+
+  <rule id="100302" level="10">
+    <match>mountpoint.*failed|nfs.*not responding|mount.*timed out</match>
+    <description>NFS mount failure detected</description>
+    <group>system,nfs,mount_failure,</group>
+  </rule>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════
+       SERVICE MONITORING (100400-100499)
+       ═══════════════════════════════════════════════════════════════════════ -->
+
+  <rule id="100401" level="8">
+    <decoded_as>json</decoded_as>
+    <match>minio.*error|minio.*critical</match>
+    <description>MinIO storage error detected</description>
+    <group>service,minio,failure,</group>
+  </rule>
+
+  <rule id="100403" level="5">
+    <decoded_as>json</decoded_as>
+    <match>caddy.*certificate.*error|caddy.*tls.*error</match>
+    <description>Caddy certificate error detected</description>
+    <group>service,caddy,certificate,</group>
+  </rule>
+
+  <rule id="100404" level="8">
+    <decoded_as>json</decoded_as>
+    <match>vaultwarden.*ERROR|vaultwarden.*panic|vaultwarden.*FATAL</match>
+    <description>Vaultwarden runtime error detected</description>
+    <group>service,vaultwarden,failure,</group>
+  </rule>
+
+  <!-- Vaultwarden /admin panel access. Token-gated, so any hit is either
+       the operator (rare) or someone trying their luck. Level 5 = noted
+       but not paged unless paired with a 4xx burst. -->
+  <rule id="100405" level="5">
+    <decoded_as>json</decoded_as>
+    <match>vaultwarden.*\\\"GET /admin</match>
+    <description>Vaultwarden admin panel accessed</description>
+    <group>service,vaultwarden,access,</group>
+  </rule>
+
+  <!-- Failed login attempts on Vaultwarden. Vaultwarden logs each failed
+       password attempt at LOG_LEVEL warn (which is the role default), so
+       these surface even on the production log level. -->
+  <rule id="100406" level="6" frequency="5" timeframe="120">
+    <decoded_as>json</decoded_as>
+    <match>vaultwarden.*Username or password is incorrect</match>
+    <description>Vaultwarden brute-force login attempt</description>
+    <group>service,vaultwarden,authentication_failed,</group>
+  </rule>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════
+       FIREWALL MONITORING (100500-100599)
+       ═══════════════════════════════════════════════════════════════════════ -->
+
+  <rule id="100500" level="3">
+    <match>UFW BLOCK</match>
+    <description>UFW blocked connection</description>
+    <group>firewall,ufw,blocked,</group>
+  </rule>
+
+  <rule id="100501" level="8" frequency="20" timeframe="60">
+    <if_matched_sid>100500</if_matched_sid>
+    <description>UFW port scan detected (20+ blocked connections in 1 minute)</description>
+    <group>firewall,ufw,port_scan,</group>
+  </rule>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════
+       PACKAGE MANAGEMENT (100600-100699)
+       ═══════════════════════════════════════════════════════════════════════ -->
+
+  <rule id="100600" level="7">
+    <match>apt.*install|dpkg.*install</match>
+    <description>Package installed: potential system change</description>
+    <group>system,package,install,</group>
+  </rule>
+
+  <rule id="100601" level="7">
+    <match>apt.*remove|dpkg.*remove|apt.*purge</match>
+    <description>Package removed: potential system change</description>
+    <group>system,package,remove,</group>
+  </rule>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════
+       SUDO / PRIVILEGE ESCALATION (uses built-in rules, custom additions)
+       ═══════════════════════════════════════════════════════════════════════ -->
+
+  <rule id="100700" level="8">
+    <if_sid>5401</if_sid>
+    <match>COMMAND=</match>
+    <description>Sudo command executed: potential privilege escalation</description>
+    <group>sudo,privilege_escalation,</group>
+  </rule>
+
+</group>

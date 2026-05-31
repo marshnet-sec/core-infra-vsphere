@@ -1,0 +1,149 @@
+# roles/vault/defaults/main.yml
+#
+# HashiCorp Vault — single-node Docker Compose deployment.
+#
+#   - hashicorp/vault image, integrated Raft storage (no Consul)
+#   - HTTP-only listener on the internal VLAN; TLS terminates at Caddy on
+#     the Provisioner (vault.int.example.com)
+#   - Shamir-sealed (5 keys, threshold 3). An optional auto-unseal helper
+#     runs at boot if /etc/vault.d/unseal.keys is present (root:vault, 0640).
+#     Operator can delete that file post-boot for higher security at the
+#     cost of needing to manually unseal after every VM reboot.
+#   - KV v2 secrets engine mounted at `secret/`. Stack secrets live under
+#     `secret/stacks/<stack>/<key>`; shared infra creds under `secret/infra/`.
+#
+# Brownfield-safe: deploying this role does NOT modify any other stack's
+# Ansible vars or behaviour. Existing stacks keep reading `secrets.env`
+# until you migrate them — see scripts/vault-migrate-secrets.sh and
+# docs/runbooks/secrets-migration.md.
+
+# ── Image version ─────────────────────────────────────────────────────────────
+vault_version: "{{ lookup('env', 'VAULT_VERSION') | default('1.18.3', true) }}"
+vault_image:   "hashicorp/vault:{{ vault_version }}"
+
+# ── Base directories (local to the VM) ────────────────────────────────────────
+vault_base_dir:    /opt/vault
+vault_config_dir:  "{{ vault_base_dir }}/config"
+vault_data_dir:    "{{ vault_base_dir }}/data"        # Raft storage
+vault_logs_dir:    "{{ vault_base_dir }}/logs"
+vault_backup_dir:  "{{ vault_base_dir }}/snapshots"   # raft snapshots
+vault_etc_dir:     /etc/vault.d                       # operator-managed (init/unseal keys)
+
+# ── Docker network ────────────────────────────────────────────────────────────
+docker_network_name: vault-network
+
+# ── External URL (must match the Caddy route on the Provisioner) ─────────────
+vault_hostname: "vault.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}"
+vault_external_url: "https://{{ vault_hostname }}"
+
+# Vault listens HTTP-only on the VLAN; Caddy does TLS. 8200 is the standard
+# Vault API port — keep it: tooling (vault CLI, terraform vault provider)
+# expects this and there is no conflict on this VM.
+vault_http_port: 8200
+
+# Cluster addr is internal Raft replication. Single-node now, but a future
+# HA pair would still use 8201; pin it to the Vault VM IP so a second node
+# would just need this stack repointed at it.
+vault_cluster_port: 8201
+vault_cluster_addr: "http://{{ ansible_default_ipv4.address }}:{{ vault_cluster_port }}"
+
+# api_addr is what other Vault nodes (and the CLI's auto-redirect) use to
+# reach this node. MUST be the public Caddy URL, otherwise an HA standby
+# would 307-redirect clients to the internal IP and break TLS verification.
+vault_api_addr: "{{ vault_external_url }}"
+
+# ── Init parameters ───────────────────────────────────────────────────────────
+# Shamir secret sharing: split the master key into N shares, require K to
+# unseal. 5/3 is the standard recommendation: enough redundancy that one
+# lost share is not catastrophic, low enough that a single operator can
+# unseal in an emergency.
+vault_key_shares:    5
+vault_key_threshold: 3
+
+# ── Auto-unseal helper ────────────────────────────────────────────────────────
+# When true, a systemd oneshot reads `vault_etc_dir`/unseal.keys (one key per
+# line) after `vault.service` starts and posts each to /v1/sys/unseal until
+# the threshold is met. The keys file is owned by root:vault, mode 0640. It
+# is NOT created by Ansible — the operator places it after `vault operator
+# init` and may delete it for higher security (at the cost of manual unseal).
+vault_autounseal_enabled: true
+
+# ── Bootstrap policies + auth methods ─────────────────────────────────────────
+# These run only once (the role's bootstrap.yml is idempotent and detects
+# pre-existing config). Includes:
+#   - Enable kv-v2 at `secret/`
+#   - Create the `infra-readonly` policy (read on secret/infra/* + secret/stacks/*)
+#   - Create the `infra-admin` policy (root-equivalent on secret/*)
+#   - Enable `approle` auth (for Ansible/Terraform/CI agents)
+#   - Optionally enable `oidc` auth federated to Keycloak (set vault_oidc_enabled)
+vault_bootstrap_enabled: true
+
+# OIDC federation to Keycloak (Phase 2: humans log in to Vault UI via SSO).
+# Defaults off so a fresh Vault stand-up doesn't fail when Keycloak isn't
+# deployed yet. Flip on with `make enable-sso STACK=vault` (see Makefile).
+vault_oidc_enabled: false
+vault_oidc_client_id: vault
+vault_oidc_client_secret: "{{ lookup('env', 'KEYCLOAK_CLIENT_SECRET_VAULT') | default('', true) }}"
+vault_oidc_discovery_url: "https://sso.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}/realms/homelab"
+
+# GitLab CI JWT federation. Default off so a fresh Vault stand-up doesn't
+# fail when GitLab isn't reachable yet. Flip on with
+#   make vault-bootstrap-gitlab-jwt
+# (depends on GitLab being deployed AND the Caddy route being live, since
+# Vault fetches GitLab's JWKS on first login). See:
+#   docs/runbooks/gitlab-runner.md  "Vault JWT auth"
+vault_gitlab_jwt_enabled: false
+vault_gitlab_jwt_issuer:  "https://gitlab.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}"
+
+# Allow-list of GitLab project paths that can mint Vault tokens. List
+# every repo whose pipelines should be trusted; un-listed projects fail
+# JWT login with a bound_claims mismatch. Glob is supported for whole
+# groups (e.g. `core-prod-tf/*`) but listing explicitly is safer.
+vault_gitlab_jwt_project_paths:
+  - "core-prod-tf/core-infra-vsphere"
+
+# ── PKI (internal CA) ────────────────────────────────────────────────────────
+# Two-tier PKI mounted at pki/ (root) + pki_int/ (intermediate). Issues
+# short-lived leaves for service-to-service traffic on the *.int.example.com
+# (and *.svc.example.com) namespace. End-user-browsed routes still use Caddy's
+# Let's Encrypt wildcard — no UX regression for personal devices.
+#
+# Default off so a fresh Vault stand-up doesn't fail when the operator hasn't
+# decided to roll out PKI yet. Flip on with:
+#   make vault-pki-bootstrap
+# (idempotent — re-running is a no-op on an already-bootstrapped mount).
+vault_pki_enabled: false
+
+# Common names — these end up in `Issued by:` on every issued cert. Don't
+# change after rollout without rotating the whole chain (clients have the
+# old subject pinned in their trust stores).
+vault_pki_root_common_name: "Homelab Internal Root CA"
+vault_pki_int_common_name:  "Homelab Internal Intermediate CA"
+
+# Lifetimes. Root: 10y (operator rotates manually before expiry; clock
+# tower exercise). Intermediate: 5y (rotated more frequently because it
+# signs every leaf — a compromise is recoverable by re-signing it from
+# the still-trusted root). Leaves: 7d default, 30d ceiling — short
+# enough that revocation rarely matters in practice.
+vault_pki_root_ttl:        "87600h"   # 10 years
+vault_pki_int_ttl:         "43800h"   # 5 years
+vault_pki_default_leaf_ttl: "168h"    # 7 days
+vault_pki_max_leaf_ttl:    "720h"     # 30 days
+
+# Single issuance role used by every internal service. Domains listed
+# here are the only CN/SAN values the role will sign — adding a new
+# internal namespace = append to this list and re-run pki bootstrap.
+vault_pki_role_name: "internal"
+vault_pki_allowed_domains:
+  - "int.example.com"
+  - "svc.example.com"
+
+# RFC 8555 ACME server scoped to pki_int. Costs nothing when no client
+# is configured — leaving it on means future automation (Caddy, k8s
+# cert-manager, acme.sh) can pull a cert with a single config line.
+vault_pki_acme_enabled: true
+
+# ── Firewall ──────────────────────────────────────────────────────────────────
+vault_firewall_ports:
+  - { port: "{{ vault_http_port }}",    proto: tcp, comment: "Vault API (Caddy upstream)" }
+  - { port: "{{ vault_cluster_port }}", proto: tcp, comment: "Vault cluster (Raft)" }

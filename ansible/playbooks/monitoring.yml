@@ -1,0 +1,11 @@
+---
+# monitoring.yml — Configure the Monitoring Server (Wazuh SIEM + Prometheus + Grafana)
+- name: Configure Monitoring Server
+  hosts: stack_monitoring
+  become: true
+  roles:
+    - common
+    - monitoring_server
+    - monitoring_client
+    - crowdsec_agent
+    - backup_client

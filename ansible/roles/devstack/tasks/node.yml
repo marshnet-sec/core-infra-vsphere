@@ -1,0 +1,59 @@
+# roles/devstack/tasks/node.yml
+# Installs Node.js via nvm (Node Version Manager)
+---
+- name: Check if nvm is already installed
+  stat:
+    path: "{{ devstack_home }}/.nvm/nvm.sh"
+  register: nvm_check
+
+- name: Download nvm installer
+  shell: "curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v{{ nvm_version }}/install.sh -o /tmp/nvm-install.sh && chmod 755 /tmp/nvm-install.sh"
+  args:
+    creates: /tmp/nvm-install.sh
+  when: not nvm_check.stat.exists
+
+- name: Install nvm
+  command: bash /tmp/nvm-install.sh
+  become: yes
+  become_user: "{{ devstack_user }}"
+  environment:
+    HOME: "{{ devstack_home }}"
+    NVM_DIR: "{{ devstack_home }}/.nvm"
+  when: not nvm_check.stat.exists
+
+- name: Install Node.js {{ node_version }} via nvm
+  shell: |
+    source {{ devstack_home }}/.nvm/nvm.sh
+    nvm install {{ node_version }}
+    nvm alias default {{ node_version }}
+  become: yes
+  become_user: "{{ devstack_user }}"
+  args:
+    executable: /bin/bash
+    creates: "{{ devstack_home }}/.nvm/versions/node"
+  environment:
+    HOME: "{{ devstack_home }}"
+    NVM_DIR: "{{ devstack_home }}/.nvm"
+
+- name: Clean up nvm installer
+  file:
+    path: /tmp/nvm-install.sh
+    state: absent
+
+- name: Verify Node.js installation
+  shell: |
+    source {{ devstack_home }}/.nvm/nvm.sh
+    node --version
+  become: yes
+  become_user: "{{ devstack_user }}"
+  args:
+    executable: /bin/bash
+  environment:
+    HOME: "{{ devstack_home }}"
+    NVM_DIR: "{{ devstack_home }}/.nvm"
+  register: node_version_check
+  changed_when: false
+
+- name: Display Node.js version
+  debug:
+    msg: "Node.js {{ node_version_check.stdout }}"

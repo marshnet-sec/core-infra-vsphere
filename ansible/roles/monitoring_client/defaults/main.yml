@@ -1,0 +1,105 @@
+---
+# roles/monitoring_client/defaults/main.yml
+
+# ── Tool versions (overridden by group_vars/all via versions.env) ────────────
+node_exporter_version: "{{ lookup('env', 'NODE_EXPORTER_VERSION') | default('1.8.2', true) }}"
+wazuh_version:         "{{ lookup('env', 'WAZUH_VERSION')         | default('4.9.2', true) }}"
+cadvisor_version:      "{{ lookup('env', 'CADVISOR_VERSION')      | default('0.49.1', true) }}"
+promtail_version:      "{{ lookup('env', 'PROMTAIL_VERSION')      | default('3.3.2',  true) }}"
+
+# ── Monitoring server connection ─────────────────────────────────────────────
+monitoring_server_ip: "{{ lookup('env', 'MONITORING_SERVER_IP') | default('10.10.40.35', true) }}"
+
+# ── Node Exporter settings ───────────────────────────────────────────────────
+node_exporter_port: 9100
+node_exporter_bin: /usr/local/bin/node_exporter
+node_exporter_textfile_dir: /var/lib/node_exporter/textfile_collector
+node_exporter_user: node_exporter
+node_exporter_group: node_exporter
+# Set true on hosts where the application ships its own node_exporter (e.g.
+# GitLab Omnibus). Skips the standalone binary install; a companion task
+# configures the app's built-in exporter to listen on all interfaces instead.
+monitoring_node_exporter_omnibus: false
+
+# ── cAdvisor settings ────────────────────────────────────────────────────────
+cadvisor_port: 8080
+# Set per-stack: whether this host runs Docker and should deploy cAdvisor
+monitoring_has_docker: false
+
+# ── Wazuh Agent settings ────────────────────────────────────────────────────
+wazuh_agent_port: 1514
+wazuh_manager_address: "{{ monitoring_server_ip }}"
+# Set per-stack for Wazuh agent group assignment
+monitoring_wazuh_groups: "default"
+
+# ── FIM paths (defaults; can be extended per-stack) ──────────────────────────
+monitoring_fim_paths:
+  - /etc/ssh
+  - /etc/passwd
+  - /etc/shadow
+  - /etc/group
+  - /etc/sudoers
+  - /etc/sudoers.d
+  - /etc/crontab
+  - /etc/cron.d
+
+# ── Additional FIM paths per-stack (override in group_vars) ──────────────────
+monitoring_fim_extra_paths: []
+
+# ── Log files to collect (defaults; extended per-stack) ──────────────────────
+monitoring_log_files:
+  - { format: "syslog", location: "/var/log/auth.log" }
+  - { format: "syslog", location: "/var/log/syslog" }
+  - { format: "syslog", location: "/var/log/dpkg.log" }
+
+# ── Additional log files per-stack (override in group_vars) ──────────────────
+monitoring_log_extra_files: []
+
+# ── Promtail (centralised logging shipper) ───────────────────────────────────
+# Native binary install (mirrors node_exporter's pattern). Reads journald,
+# /var/log/*, and Docker container logs. Pushes to Loki on the
+# Monitoring-Server. Override `promtail_extra_scrape` per-stack to add
+# service-specific log paths (e.g. Caddy, GitLab production.log, *arr).
+promtail_port: 9080
+promtail_user: promtail
+promtail_group: promtail
+promtail_bin: /usr/local/bin/promtail
+promtail_config_dir: /etc/promtail
+promtail_data_dir: /var/lib/promtail
+loki_push_url: "http://{{ monitoring_server_ip }}:3100/loki/api/v1/push"
+
+# Default scrape jobs — extended per-stack via promtail_extra_scrape.
+# Each entry follows Promtail's scrape_configs schema (job_name + targets).
+promtail_default_scrape:
+  - job_name: journal
+    journal:
+      max_age: 12h
+      path: /var/log/journal
+      labels:
+        job: systemd-journal
+        host: "{{ inventory_hostname }}"
+    relabel_configs:
+      - source_labels: ['__journal__systemd_unit']
+        target_label: 'unit'
+      - source_labels: ['__journal__hostname']
+        target_label: 'nodename'
+  - job_name: varlogs
+    static_configs:
+      - targets: [localhost]
+        labels:
+          job: varlogs
+          host: "{{ inventory_hostname }}"
+          __path__: /var/log/{auth.log,syslog,kern.log,dpkg.log,ufw.log}
+
+# Per-stack additional scrape configs (e.g. Docker container logs).
+promtail_extra_scrape: []
+
+# Auto-add a Docker container scrape if monitoring_has_docker.
+promtail_docker_scrape:
+  - job_name: docker
+    static_configs:
+      - targets: [localhost]
+        labels:
+          job: docker
+          host: "{{ inventory_hostname }}"
+          __path__: /var/lib/docker/containers/*/*-json.log

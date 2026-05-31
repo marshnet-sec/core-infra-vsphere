@@ -1,0 +1,436 @@
+---
+# roles/monitoring_server/tasks/wazuh.yml — Deploy Wazuh Manager + Indexer + Dashboard
+#
+# Design: follows the official wazuh/wazuh-docker single-node pattern. See
+# docker-compose-wazuh.yml.j2 for the rationale. The key gotchas this avoids:
+#   1. The wazuh-indexer image's Java SecurityManager only allows cert reads
+#      from /usr/share/wazuh-indexer/certs/ — we mount certs there with the
+#      default filenames the baked-in config expects.
+#   2. Wazuh 4.9 rejects API passwords that don't meet its complexity rules
+#      (see defaults/main.yml).
+#   3. OpenSearch security needs internal_users.yml with a bcrypt hash and
+#      a one-shot securityadmin.sh run to bootstrap.
+
+- name: Install required system packages for Wazuh
+  apt:
+    name:
+      - procps
+    state: present
+  become: yes
+
+- name: Set vm.max_map_count for Wazuh Indexer (OpenSearch)
+  sysctl:
+    name: vm.max_map_count
+    value: '262144'
+    state: present
+    reload: yes
+  become: yes
+
+- name: Create Wazuh directories
+  file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0755'
+  loop:
+    - "{{ wazuh_data_dir }}"
+    - "{{ wazuh_data_dir }}/config"
+    - "{{ wazuh_data_dir }}/config/wazuh_indexer"
+    - "{{ wazuh_data_dir }}/config/wazuh_dashboard"
+    - "{{ wazuh_data_dir }}/config/wazuh_manager"
+    - "{{ wazuh_data_dir }}/config/wazuh_manager/etc"
+    - "{{ wazuh_data_dir }}/config/wazuh_manager/etc/rules"
+    - "{{ wazuh_data_dir }}/data"
+    - "{{ wazuh_data_dir }}/data/wazuh_indexer"
+    - "{{ wazuh_data_dir }}/data/wazuh_manager"
+  become: yes
+
+- name: Create Wazuh certs directory
+  file:
+    path: "{{ wazuh_data_dir }}/config/certs"
+    state: directory
+    mode: '0750'
+  become: yes
+
+# ── Reset state from broken deploys ──────────────────────────────────────────
+# Wipe half-initialized indexer data and previously-generated certs if forced.
+# This is opt-in via WAZUH_RESET_INDEXER_DATA=true or -e wazuh_reset_indexer_data=true.
+- name: Stop any running Wazuh stack before reset
+  shell: docker compose down --volumes --remove-orphans
+  args:
+    chdir: "{{ wazuh_data_dir }}"
+  become: yes
+  when: wazuh_reset_indexer_data | bool
+  failed_when: false
+
+- name: Wipe indexer data (forced reset)
+  file:
+    path: "{{ wazuh_data_dir }}/data/wazuh_indexer"
+    state: absent
+  become: yes
+  when: wazuh_reset_indexer_data | bool
+
+- name: Wipe certs (forced reset)
+  file:
+    path: "{{ wazuh_data_dir }}/config/certs"
+    state: absent
+  become: yes
+  when: wazuh_reset_indexer_data | bool
+
+- name: Recreate dirs after reset
+  file:
+    path: "{{ item }}"
+    state: directory
+    mode: "{{ item_mode | default('0755') }}"
+  loop:
+    - "{{ wazuh_data_dir }}/data/wazuh_indexer"
+    - "{{ wazuh_data_dir }}/config/certs"
+  become: yes
+  when: wazuh_reset_indexer_data | bool
+
+- name: Ensure indexer data dir is owned by indexer UID (1000)
+  file:
+    path: "{{ wazuh_data_dir }}/data/wazuh_indexer"
+    state: directory
+    owner: "1000"
+    group: "1000"
+    recurse: yes
+  become: yes
+
+# ── TLS certificate generation ───────────────────────────────────────────────
+# All certs use DNs matching the DN expected by opensearch.yml. SANs cover
+# the container hostname and localhost so strict verification works.
+- name: Check if Wazuh root CA exists
+  stat:
+    path: "{{ wazuh_data_dir }}/config/certs/root-ca.pem"
+  register: wazuh_root_ca
+
+- name: Write OpenSSL CA config
+  copy:
+    dest: "{{ wazuh_data_dir }}/config/certs/ca.cnf"
+    mode: '0600'
+    content: |
+      [ req ]
+      distinguished_name = req_distinguished_name
+      x509_extensions    = v3_ca
+      prompt             = no
+      [ req_distinguished_name ]
+      C  = US
+      L  = California
+      O  = Wazuh
+      OU = Wazuh
+      CN = root-ca
+      [ v3_ca ]
+      basicConstraints       = critical, CA:TRUE
+      keyUsage               = critical, keyCertSign, cRLSign
+      subjectKeyIdentifier   = hash
+      authorityKeyIdentifier = keyid:always, issuer
+  become: yes
+  when: not wazuh_root_ca.stat.exists
+
+- name: Write OpenSSL leaf cert config (indexer, admin, filebeat, dashboard)
+  copy:
+    dest: "{{ wazuh_data_dir }}/config/certs/{{ item.name }}.cnf"
+    mode: '0600'
+    content: |
+      [ req ]
+      distinguished_name = req_distinguished_name
+      req_extensions     = v3_req
+      prompt             = no
+      [ req_distinguished_name ]
+      C  = US
+      L  = California
+      O  = Wazuh
+      OU = Wazuh
+      CN = {{ item.cn }}
+      [ v3_req ]
+      keyUsage         = digitalSignature, keyEncipherment
+      extendedKeyUsage = serverAuth, clientAuth
+      subjectAltName   = @alt_names
+      [ alt_names ]
+      DNS.1 = {{ item.cn }}
+      DNS.2 = localhost
+      IP.1  = 127.0.0.1
+  loop:
+    - { name: "indexer",   cn: "wazuh-indexer"   }
+    - { name: "admin",     cn: "admin"           }
+    - { name: "filebeat",  cn: "wazuh-manager"   }
+    - { name: "dashboard", cn: "wazuh-dashboard" }
+  become: yes
+  when: not wazuh_root_ca.stat.exists
+
+- name: Generate Wazuh TLS certificates
+  shell: |
+    set -euo pipefail
+    cd {{ wazuh_data_dir }}/config/certs
+
+    # Root CA
+    openssl genrsa -out root-ca-key.pem 2048
+    openssl req -new -x509 -sha256 -days 3650 \
+      -key root-ca-key.pem -out root-ca.pem \
+      -config ca.cnf
+
+    # Leaf certs (indexer, admin, filebeat, dashboard) — all signed by root-ca
+    for name in indexer admin filebeat dashboard; do
+      openssl genrsa -out ${name}-key.pem 2048
+      openssl req -new -sha256 -key ${name}-key.pem -out ${name}.csr -config ${name}.cnf
+      openssl x509 -req -sha256 -days 3650 \
+        -in ${name}.csr \
+        -CA root-ca.pem -CAkey root-ca-key.pem -CAcreateserial \
+        -out ${name}.pem \
+        -extensions v3_req -extfile ${name}.cnf
+
+      # Convert leaf keys to PKCS#8 (required by OpenSearch security plugin)
+      openssl pkcs8 -topk8 -inform PEM -outform PEM -nocrypt \
+        -in ${name}-key.pem -out ${name}-key-pkcs8.pem
+      mv ${name}-key-pkcs8.pem ${name}-key.pem
+    done
+
+    # Clean up CSRs + serial
+    rm -f *.csr *.srl
+
+    # Permissions: keys 0640 so the in-container user (UID 1000) can read
+    chmod 0640 *-key.pem
+    chmod 0644 *.pem
+    chown -R 1000:1000 .
+  args:
+    creates: "{{ wazuh_data_dir }}/config/certs/root-ca.pem"
+  become: yes
+
+# ── Bcrypt hash for internal_users.yml ───────────────────────────────────────
+# hash.sh ships inside the wazuh-indexer image. We run it in a one-shot
+# container so we don't need apache2-utils or python-bcrypt on the host.
+- name: Pull wazuh-indexer image (needed for hash.sh)
+  shell: docker pull wazuh/wazuh-indexer:{{ wazuh_version }}
+  become: yes
+  register: wazuh_indexer_pull
+  changed_when: "'Downloaded newer image' in wazuh_indexer_pull.stdout"
+
+- name: Generate bcrypt hash of wazuh_indexer_password via hash.sh
+  shell: >
+    docker run --rm
+    -e JAVA_HOME=/usr/share/wazuh-indexer/jdk
+    wazuh/wazuh-indexer:{{ wazuh_version }}
+    bash /usr/share/wazuh-indexer/plugins/opensearch-security/tools/hash.sh
+    -p {{ wazuh_indexer_password | quote }}
+  become: yes
+  register: wazuh_indexer_hash_result
+  changed_when: false
+  no_log: true
+
+- name: Extract hash from hash.sh output
+  set_fact:
+    wazuh_indexer_password_hash: "{{ wazuh_indexer_hash_result.stdout_lines | select('match', '^\\$2[aby]\\$') | list | first }}"
+  no_log: true
+
+- name: Fail if bcrypt hash generation failed
+  fail:
+    msg: "hash.sh did not return a bcrypt hash. stdout: {{ wazuh_indexer_hash_result.stdout }}"
+  when: wazuh_indexer_password_hash is not defined or wazuh_indexer_password_hash | length == 0
+
+# ── Template configs ─────────────────────────────────────────────────────────
+- name: Template Wazuh indexer opensearch.yml
+  template:
+    src: wazuh/opensearch.yml.j2
+    dest: "{{ wazuh_data_dir }}/config/wazuh_indexer/opensearch.yml"
+    mode: '0644'
+  become: yes
+  notify: Restart Wazuh
+
+- name: Template Wazuh indexer internal_users.yml
+  template:
+    src: wazuh/internal_users.yml.j2
+    dest: "{{ wazuh_data_dir }}/config/wazuh_indexer/internal_users.yml"
+    owner: "1000"
+    group: "1000"
+    mode: '0640'
+  become: yes
+  no_log: true
+  notify: Restart Wazuh
+
+- name: Template Wazuh dashboard opensearch_dashboards.yml
+  template:
+    src: wazuh/opensearch_dashboards.yml.j2
+    dest: "{{ wazuh_data_dir }}/config/wazuh_dashboard/opensearch_dashboards.yml"
+    owner: "1000"
+    group: "1000"
+    mode: '0640'
+  become: yes
+  no_log: true
+  notify: Restart Wazuh
+
+# wazuh.yml (Wazuh app API config inside the dashboard container) is
+# intentionally NOT templated — the image's /wazuh_app_config.sh generates
+# it from env vars on each boot. Templating our own version caused a
+# "duplicated mapping key" crash because the script appended to it.
+
+- name: Template Wazuh manager ossec.conf
+  template:
+    src: wazuh/ossec.conf.j2
+    dest: "{{ wazuh_data_dir }}/config/wazuh_manager/etc/ossec.conf"
+    mode: '0644'
+  become: yes
+  notify: Restart Wazuh
+
+- name: Template Wazuh custom rules
+  template:
+    src: wazuh/local_rules.xml.j2
+    dest: "{{ wazuh_data_dir }}/config/wazuh_manager/etc/rules/local_rules.xml"
+    mode: '0644'
+  become: yes
+  notify: Restart Wazuh
+
+- name: Template Wazuh Docker Compose file
+  template:
+    src: docker-compose-wazuh.yml.j2
+    dest: "{{ wazuh_data_dir }}/docker-compose.yml"
+    mode: '0644'
+  become: yes
+  notify: Restart Wazuh
+
+# ── Start stack ──────────────────────────────────────────────────────────────
+- name: Start Wazuh stack
+  shell: docker compose up -d --remove-orphans
+  args:
+    chdir: "{{ wazuh_data_dir }}"
+  become: yes
+  register: wazuh_compose_result
+  retries: 3
+  delay: 10
+  until: wazuh_compose_result.rc == 0
+
+- name: Wait for Wazuh Indexer TLS endpoint to respond
+  # Don't auth — the security index isn't bootstrapped yet (securityadmin.sh
+  # runs next). Accept 200/401/503:
+  #   200 → already initialized
+  #   401 → up, needs auth (security index exists but creds wrong — unlikely here)
+  #   503 → up, serving TLS, security index not yet initialized. This is the
+  #         expected state on first boot before securityadmin.sh runs.
+  uri:
+    url: "https://localhost:{{ wazuh_indexer_port }}/"
+    method: GET
+    validate_certs: no
+    status_code: [200, 401, 503]
+  register: wazuh_indexer_health
+  retries: 30
+  delay: 10
+  until: wazuh_indexer_health.status in [200, 401, 503]
+
+# ── Apply security config (internal_users.yml) ───────────────────────────────
+# securityadmin.sh pushes our internal_users.yml into the .opendistro_security
+# index. It is idempotent: re-running on an already-configured cluster just
+# updates the users (including password changes).
+- name: Apply OpenSearch security config via securityadmin.sh
+  shell: |
+    docker exec wazuh-indexer bash -c '
+      export JAVA_HOME=/usr/share/wazuh-indexer/jdk && \
+      bash /usr/share/wazuh-indexer/plugins/opensearch-security/tools/securityadmin.sh \
+        -cd /usr/share/wazuh-indexer/opensearch-security/ \
+        -nhnv \
+        -cacert /usr/share/wazuh-indexer/certs/root-ca.pem \
+        -cert /usr/share/wazuh-indexer/certs/admin.pem \
+        -key /usr/share/wazuh-indexer/certs/admin-key.pem \
+        -h localhost
+    '
+  become: yes
+  register: securityadmin_result
+  retries: 5
+  delay: 10
+  until: securityadmin_result.rc == 0
+  changed_when: "'Done with success' in securityadmin_result.stdout"
+
+- name: Wait for wazuh-manager analysisd socket to appear
+  # s6-overlay keeps the container alive even when cont-init scripts fail,
+  # so "container running" is not enough. Wait for analysisd's unix socket
+  # — proves cont-init.d/2-manager exited 0 and ossec-control is up.
+  shell: |
+    docker exec wazuh-manager test -S /var/ossec/queue/sockets/analysis
+  become: yes
+  register: wazuh_manager_ready
+  retries: 30
+  delay: 5
+  until: wazuh_manager_ready.rc == 0
+  changed_when: false
+
+- name: Copy local_rules.xml into wazuh-manager container
+  # Can't bind-mount into /var/ossec/etc (see docker-compose comment) so we
+  # copy it in after the container is up. Then reload rules without a full
+  # container restart.
+  shell: |
+    docker cp {{ wazuh_data_dir }}/config/wazuh_manager/etc/rules/local_rules.xml \
+      wazuh-manager:/var/ossec/etc/rules/local_rules.xml && \
+    docker exec wazuh-manager chown wazuh:wazuh /var/ossec/etc/rules/local_rules.xml && \
+    docker exec wazuh-manager chmod 0640 /var/ossec/etc/rules/local_rules.xml
+  become: yes
+  register: wazuh_local_rules_copy
+  changed_when: wazuh_local_rules_copy.rc == 0
+
+- name: Reload wazuh-manager to pick up local_rules.xml
+  shell: docker exec wazuh-manager /var/ossec/bin/wazuh-control reload
+  become: yes
+  changed_when: true
+  failed_when: false
+
+- name: Wait for Wazuh Manager API to be ready
+  uri:
+    url: "https://localhost:{{ wazuh_api_port }}/"
+    method: GET
+    user: "wazuh-wui"
+    password: "{{ wazuh_api_password }}"
+    force_basic_auth: yes
+    validate_certs: no
+    status_code: [200, 401]
+  register: wazuh_api_check
+  retries: 30
+  delay: 10
+  until: wazuh_api_check.status in [200, 401]
+  no_log: true
+
+# ── Create agent groups ───────────────────────────────────────────────────────
+- name: Obtain Wazuh API JWT token
+  uri:
+    url: "https://localhost:{{ wazuh_api_port }}/security/user/authenticate?raw=true"
+    method: POST
+    user: "wazuh-wui"
+    password: "{{ wazuh_api_password }}"
+    force_basic_auth: yes
+    validate_certs: no
+    return_content: yes
+    status_code: 200
+  register: wazuh_api_token
+  no_log: true
+  tags: [wazuh-groups]
+
+- name: Create Wazuh agent groups
+  uri:
+    url: "https://localhost:{{ wazuh_api_port }}/groups"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ wazuh_api_token.content }}"
+      Content-Type: "application/json"
+    body_format: json
+    body: '{"group_id": "{{ item }}"}'
+    validate_certs: no
+    status_code: [200, 400]
+  loop: "{{ wazuh_agent_groups }}"
+  # 400 means the group already exists — that's fine
+  changed_when: false
+  tags: [wazuh-groups]
+
+- name: Template Wazuh systemd service
+  template:
+    src: monitoring-server.service.j2
+    dest: /etc/systemd/system/wazuh-server.service
+    mode: '0644'
+  become: yes
+  vars:
+    service_name: wazuh-server
+    service_description: Wazuh SIEM Stack
+    compose_dir: "{{ wazuh_data_dir }}"
+  notify: Reload systemd
+
+- name: Enable Wazuh systemd service
+  systemd:
+    name: wazuh-server
+    enabled: yes
+    daemon_reload: yes
+  become: yes

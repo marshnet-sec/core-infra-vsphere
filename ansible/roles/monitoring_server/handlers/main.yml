@@ -1,0 +1,61 @@
+---
+# roles/monitoring_server/handlers/main.yml
+
+- name: Restart Docker
+  systemd:
+    name: docker
+    state: restarted
+  become: yes
+
+- name: Reload systemd
+  systemd:
+    daemon_reload: yes
+  become: yes
+
+- name: Restart Wazuh
+  shell: docker compose up -d --force-recreate --remove-orphans
+  args:
+    chdir: "{{ wazuh_data_dir }}"
+  become: yes
+
+# NB: these use `up -d --force-recreate` rather than `restart`. `docker
+# compose restart` is a no-op on containers that aren't currently running,
+# so after the Restart Docker handler bounces the daemon the containers
+# can end up stopped with nothing to bring them back. `up -d` is
+# idempotent and guaranteed to (re)start stopped containers, and
+# --force-recreate picks up any config changes that triggered the handler.
+- name: Restart Prometheus
+  shell: docker compose up -d --force-recreate prometheus
+  args:
+    chdir: "{{ monitoring_base_dir }}"
+  become: yes
+
+- name: Restart Alertmanager
+  shell: docker compose up -d --force-recreate alertmanager
+  args:
+    chdir: "{{ monitoring_base_dir }}"
+  become: yes
+
+- name: Restart Grafana
+  shell: docker compose up -d --force-recreate grafana
+  args:
+    chdir: "{{ monitoring_base_dir }}"
+  become: yes
+
+- name: Restart Loki
+  shell: docker compose up -d --force-recreate loki
+  args:
+    chdir: "{{ monitoring_base_dir }}"
+  become: yes
+
+- name: Restart CrowdSec
+  shell: docker compose up -d --force-recreate crowdsec
+  args:
+    chdir: "{{ monitoring_base_dir }}"
+  become: yes
+
+- name: Restart Blackbox
+  shell: docker compose up -d --force-recreate blackbox-exporter
+  args:
+    chdir: "{{ monitoring_base_dir }}"
+  become: yes

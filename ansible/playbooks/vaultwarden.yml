@@ -1,0 +1,13 @@
+---
+# vaultwarden.yml — Configure the Vaultwarden-Server (Docker Compose:
+# Vaultwarden + SQLite). Distinct from the HashiCorp Vault stack — this is
+# the human-facing password manager.
+- name: Configure Vaultwarden Server
+  hosts: stack_vaultwarden
+  become: true
+  roles:
+    - common
+    - vaultwarden
+    - monitoring_client
+    - crowdsec_agent
+    - backup_client

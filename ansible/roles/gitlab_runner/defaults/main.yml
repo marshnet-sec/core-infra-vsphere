@@ -1,0 +1,163 @@
+---
+# roles/gitlab_runner/defaults/main.yml
+#
+# GitLab Runner — Docker executor co-located on the Provisioner VM.
+#
+# WHY THE PROVISIONER:
+#   The Provisioner already carries the full toolchain (tfenv, ansible-core,
+#   packer, govc, docker, ssh keys to every stack VM) installed by the
+#   `provisioner` role. CI jobs reuse that exact toolchain via the Docker
+#   executor — so `terraform plan` in CI runs against the SAME `terraform`
+#   binary version, the SAME `vsphere` provider lockfile, the SAME ssh keys
+#   that the operator's `make plan` would. Carving out a dedicated runner VM
+#   would mean re-installing all of that and risking version drift.
+#
+# WHY DOCKER EXECUTOR (not shell):
+#   The shell executor would mutate the Provisioner's $HOME on every job
+#   (state, plugin caches, /tmp). Docker executor isolates each job in a
+#   fresh container, mounts the host Docker socket so jobs can run further
+#   `docker` commands, and tears down on exit.
+#
+# WHY APT PACKAGE (not container):
+#   gitlab-runner is the worker that talks to GitLab — it needs to survive
+#   reboots independently of any container manager and own its own systemd
+#   unit. Running the runner *itself* in Docker means a chicken-and-egg with
+#   docker.service ordering, plus harder log routing into journald (Wazuh +
+#   Promtail tail journald, not docker logs).
+#
+# AUTH TOKEN MODEL (GitLab 16+):
+#   Registration tokens are deprecated. The operator creates a runner in
+#   GitLab UI (Admin → CI/CD → Runners → New instance runner) and pastes the
+#   resulting `glrt-…` auth token into secrets.env as
+#   GITLAB_RUNNER_AUTH_TOKEN. The role registers idempotently — if a config
+#   file already exists with that token, the register step is a no-op.
+#
+# VAULT JWT INTEGRATION:
+#   This role does NOT need Vault credentials at install time. Pipelines use
+#   GitLab's `id_tokens:` directive (CI_JOB_JWT) to authenticate to Vault's
+#   JWT auth method. The Vault role's bootstrap.yml enables that method
+#   when `vault_gitlab_jwt_enabled=true` (off by default — flipped on by
+#   `make vault-bootstrap-gitlab-jwt` once GitLab is reachable).
+
+# ── Role kill switch ─────────────────────────────────────────────────────────
+# Default OFF. A fresh provisioner stand-up cannot register a runner because
+# GitLab does not exist yet. Operator flips this to true (typically via
+# stack_provisioner/main.yml) AFTER `make deploy STACK=gitlab` and after
+# pasting GITLAB_RUNNER_AUTH_TOKEN into secrets.env. Then:
+#   make ansible STACK=provisioner TAGS=gitlab_runner
+gitlab_runner_enabled: "{{ lookup('env', 'GITLAB_RUNNER_AUTH_TOKEN') | default('', true) | length > 0 }}"
+
+# ── Version (single source of truth: versions.env) ───────────────────────────
+# gitlab-runner ships a deb in https://packages.gitlab.com/runner/gitlab-runner.
+# Version compatibility: runner version ≥ GitLab major and ≤ GitLab major+1
+# (https://docs.gitlab.com/runner/#gitlab-runner-versions). Bump in lockstep
+# with GITLAB_VERSION when crossing a major.
+gitlab_runner_version: "{{ lookup('env', 'GITLAB_RUNNER_VERSION') | default('17.5.3-1', true) }}"
+
+# ── GitLab coordinator ───────────────────────────────────────────────────────
+# Where the runner reports for work. MUST match `external_url` in gitlab.rb
+# — runner registration embeds this URL in config.toml and uses it for every
+# subsequent API call.
+gitlab_runner_coordinator_url: "https://gitlab.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}"
+
+# Auth token from `Admin → CI/CD → Runners → New instance runner`. Empty by
+# default — the role no-ops in that case (see kill switch above).
+gitlab_runner_auth_token: "{{ lookup('env', 'GITLAB_RUNNER_AUTH_TOKEN') | default('', true) }}"
+
+# ── Runner identity ──────────────────────────────────────────────────────────
+# Description shown in the GitLab UI runner list. Includes hostname so two
+# runners on different VMs do not collide on display name.
+gitlab_runner_description: "provisioner-docker ({{ ansible_hostname }})"
+
+# Concurrency: how many jobs this runner machine will run in parallel. The
+# Provisioner is 2 vCPU / 4 GB — keep this conservative. A single
+# `terraform plan` job is light, but two parallel `make deploy` style jobs
+# would saturate the box (Ansible forks + remote SSH bandwidth).
+gitlab_runner_concurrent: 2
+
+# Per-runner job concurrency limit. Pipelines stack up if the queue exceeds
+# `concurrent`; that's fine and visible in the UI.
+gitlab_runner_limit: 2
+
+# Tag the runner so .gitlab-ci.yml can target it explicitly. Pipelines that
+# need vSphere/SSH access to the LAN MUST set `tags: [self-hosted, infra]`
+# — public shared runners would not be able to reach 10.10.0.0/16 anyway.
+gitlab_runner_tag_list:
+  - self-hosted
+  - infra
+  - vsphere
+
+# Run untagged jobs too? Off — forces every CI author to think about which
+# runner they want, which keeps the door open to adding cloud runners later
+# without accidentally routing them to this box.
+gitlab_runner_run_untagged: "false"
+
+# Locked-to-project? Off for an instance runner — locking would be
+# group-runner territory. We're using one runner across the whole instance.
+gitlab_runner_locked: "false"
+
+# ── Docker executor settings ─────────────────────────────────────────────────
+# Default image for jobs that don't specify one. Alpine keeps the cold-start
+# pull tiny; per-job `image:` overrides this when a richer base is needed.
+gitlab_runner_default_image: "alpine:3.20"
+
+# Privileged mode: required if pipelines build container images via
+# Docker-in-Docker (`docker:dind` service). We expose this as a knob — OFF
+# by default because privileged Docker on the same VM as Caddy + the host's
+# real Docker daemon is a meaningful blast-radius increase. Flip on only
+# when a pipeline genuinely needs DinD.
+gitlab_runner_privileged: "false"
+
+# Mount the host Docker socket into job containers. Needed by jobs that
+# orchestrate `docker compose` or `docker build` against the HOST daemon
+# (the lighter cousin of DinD — same daemon, no nested kernel namespaces).
+# Trade-off: any job that gets the socket gets root on the host. Acceptable
+# here because every CI job already runs trusted code from the same repo
+# the operator controls.
+gitlab_runner_mount_docker_socket: true
+
+# Pull policy: `if-not-present` so repeated jobs reuse cached images and
+# don't hammer Docker Hub on every run. Bump to `always` if you need to
+# track a moving `:latest` tag (we don't — we pin every image).
+gitlab_runner_pull_policy: "if-not-present"
+
+# Caching directory ON THE HOST for the executor's build cache (mounted
+# into each job container). Survives runner restarts; pruned by gitlab-runner
+# itself when it grows past the daemon's cache limits.
+gitlab_runner_cache_dir: /opt/gitlab-runner/cache
+gitlab_runner_builds_dir: /opt/gitlab-runner/builds
+
+# Network mode for job containers: `host` would let jobs reach LAN IPs
+# directly but punches through Docker network isolation. We instead attach
+# the executor containers to the Caddy bridge network so they can reach
+# `vault.int.example.com` via Caddy and resolve the same DNS as a normal
+# host process — without the side-effect of joining the host net namespace.
+gitlab_runner_network_mode: "bridge"
+
+# Extra hosts injected into every job container. The Provisioner is also
+# the Caddy host, so resolving *.int.example.com needs to point at it.
+# Without this, a job running `terraform apply` against vault.int.example.com
+# would fail DNS — the OPNsense Unbound override is only visible to LAN
+# hosts, not container netns.
+gitlab_runner_extra_hosts:
+  - "vault.int.example.com:{{ ansible_default_ipv4.address }}"
+  - "gitlab.int.example.com:{{ gitlab_server_ip }}"
+
+# ── APT repository ───────────────────────────────────────────────────────────
+gitlab_runner_apt_repo_url:  "https://packages.gitlab.com/runner/gitlab-runner"
+gitlab_runner_apt_repo_key:  "https://packages.gitlab.com/runner/gitlab-runner/gpgkey"
+gitlab_runner_apt_keyring:   "/usr/share/keyrings/gitlab-runner-archive-keyring.gpg"
+
+# ── Paths (Omnibus-style native install) ─────────────────────────────────────
+gitlab_runner_user:        gitlab-runner   # created by the package postinst
+gitlab_runner_config_dir:  /etc/gitlab-runner
+gitlab_runner_config_file: "{{ gitlab_runner_config_dir }}/config.toml"
+
+# ── CrowdSec agent log acquisition (extra) ───────────────────────────────────
+# Optional: the Provisioner's group_vars layer this on top of its own
+# `crowdsec_acquis_extra` to ensure runner failures show up in the LAPI
+# alongside the Caddy traffic stream.
+gitlab_runner_crowdsec_logs:
+  - filenames: ["/var/log/gitlab-runner.log"]
+    labels:
+      type: gitlab-runner

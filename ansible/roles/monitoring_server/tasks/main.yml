@@ -1,0 +1,38 @@
+---
+# roles/monitoring_server/tasks/main.yml
+
+- name: Include Docker installation tasks
+  import_tasks: docker.yml
+  tags: [docker, setup]
+
+- name: Include Wazuh Manager deployment tasks
+  import_tasks: wazuh.yml
+  tags: [wazuh, deploy]
+
+- name: Include Prometheus deployment tasks
+  import_tasks: prometheus.yml
+  tags: [prometheus, deploy]
+
+- name: Include Grafana deployment tasks
+  import_tasks: grafana.yml
+  tags: [grafana, deploy]
+
+- name: Include Blackbox Exporter deployment tasks
+  import_tasks: blackbox.yml
+  tags: [blackbox, deploy]
+
+- name: Include Loki deployment tasks
+  import_tasks: loki.yml
+  tags: [loki, deploy]
+
+- name: Include CrowdSec LAPI deployment tasks
+  import_tasks: crowdsec.yml
+  tags: [crowdsec, deploy]
+
+- name: Include firewall configuration tasks
+  import_tasks: firewall.yml
+  tags: [firewall, setup]
+
+- name: Include health check tasks
+  import_tasks: healthcheck.yml
+  tags: [healthcheck]

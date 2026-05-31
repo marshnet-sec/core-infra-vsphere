@@ -1,0 +1,13 @@
+# Restic Backup Metrics Exporter — systemd service
+# Managed by Ansible — do not edit manually
+
+[Unit]
+Description=Export Restic backup metrics for Prometheus
+After=restic-backup.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/restic-metrics.sh
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=restic-metrics

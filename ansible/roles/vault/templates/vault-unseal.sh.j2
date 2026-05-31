@@ -1,0 +1,48 @@
+#!/bin/bash
+# Managed by Ansible — do not edit manually.
+# vault-unseal — read unseal keys from {{ vault_etc_dir }}/unseal.keys and
+# POST them to Vault until the threshold is met. Exits 0 if Vault is already
+# unsealed (idempotent reboots) or successfully unsealed; non-zero on error.
+
+set -euo pipefail
+
+ADDR="http://127.0.0.1:{{ vault_http_port }}"
+KEYS_FILE="{{ vault_etc_dir }}/unseal.keys"
+
+# If the keys file is absent the operator has chosen "manual unseal mode".
+# Exit cleanly so the systemd unit doesn't loop on every boot.
+if [ ! -r "$KEYS_FILE" ]; then
+    echo "vault-unseal: no keys file at $KEYS_FILE — manual unseal mode"
+    exit 0
+fi
+
+# Wait up to 60s for Vault to start listening
+for _ in $(seq 1 30); do
+    if curl -sf "$ADDR/v1/sys/health?standbyok=true&sealedcode=200&uninitcode=200" >/dev/null; then
+        break
+    fi
+    sleep 2
+done
+
+# Already unsealed? Done.
+SEALED=$(curl -sf "$ADDR/v1/sys/seal-status" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sealed"])')
+if [ "$SEALED" = "False" ]; then
+    echo "vault-unseal: already unsealed"
+    exit 0
+fi
+
+# POST each key in turn until Vault reports sealed=False.
+while IFS= read -r key; do
+    [ -z "$key" ] && continue
+    resp=$(curl -sf -X POST "$ADDR/v1/sys/unseal" \
+        -H 'Content-Type: application/json' \
+        -d "{\"key\":\"${key}\"}")
+    sealed=$(echo "$resp" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sealed"])')
+    if [ "$sealed" = "False" ]; then
+        echo "vault-unseal: unsealed"
+        exit 0
+    fi
+done < "$KEYS_FILE"
+
+echo "vault-unseal: keys exhausted but Vault is still sealed" >&2
+exit 1

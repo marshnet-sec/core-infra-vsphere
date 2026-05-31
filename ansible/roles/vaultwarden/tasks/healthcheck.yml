@@ -1,0 +1,21 @@
+# roles/vaultwarden/tasks/healthcheck.yml
+# Vaultwarden serves /alive on the HTTP listener — returns 200 with the
+# build timestamp once the SQLite DB is open and migrations have run.
+---
+- name: Wait for Vaultwarden to be reachable
+  uri:
+    url: "http://127.0.0.1:{{ vaultwarden_http_port }}/alive"
+    return_content: no
+    status_code: 200
+  register: vaultwarden_health
+  retries: 30
+  delay: 5
+  until: vaultwarden_health.status == 200
+  become: yes
+
+- name: Report Vaultwarden state
+  debug:
+    msg:
+      - "Vaultwarden is up at {{ vaultwarden_external_url }}"
+      - "Admin panel:  {{ vaultwarden_external_url }}/admin (token in secrets.env)"
+      - "SSO enabled:  {{ vaultwarden_oidc_enabled | bool }}"

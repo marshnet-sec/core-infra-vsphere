@@ -1,0 +1,7 @@
+---
+- name: Restart CrowdSec
+  systemd:
+    name: crowdsec
+    state: restarted
+    daemon_reload: yes
+  become: yes

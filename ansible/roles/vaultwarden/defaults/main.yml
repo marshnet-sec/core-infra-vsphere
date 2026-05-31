@@ -1,0 +1,119 @@
+---
+# roles/vaultwarden/defaults/main.yml
+#
+# Vaultwarden — Bitwarden-compatible password manager (Rust + SQLite),
+# Docker Compose deployment.
+#
+#   - vaultwarden/server image (mainline; native SSO since v1.35.0)
+#   - SQLite storage (single file under {{ vaultwarden_data_dir }}/db.sqlite3)
+#     — no external Postgres because the workload is tiny by design
+#   - TLS terminates at Caddy on the Provisioner; Vaultwarden's HTTP listener
+#     is proxied to over the internal VLAN
+#   - Distinct from HashiCorp Vault: Vaultwarden is for HUMAN secrets
+#     (browser autofill, mobile app, the operator's password vault).
+#     HashiCorp Vault is for service-to-service secrets.
+#
+# Brownfield-safe: the role validates required env vars (admin token, SMTP
+# password) and fails fast with a useful message rather than half-deploying.
+
+# ── Image version ─────────────────────────────────────────────────────────────
+# Pinning to mainline (not :alpine) so the SSO env vars match the official
+# docs. Bump VAULTWARDEN_VERSION in versions.env to upgrade.
+vaultwarden_version: "{{ lookup('env', 'VAULTWARDEN_VERSION') | default('1.34.1', true) }}"
+vaultwarden_image:   "vaultwarden/server:{{ vaultwarden_version }}"
+
+# ── Base directories (local to the VM) ────────────────────────────────────────
+vaultwarden_base_dir:    /opt/vaultwarden
+vaultwarden_data_dir:    "{{ vaultwarden_base_dir }}/data"
+vaultwarden_backup_dir:  "{{ vaultwarden_base_dir }}/backups"   # SQLite snapshots (pre-restic)
+
+# ── Docker network ────────────────────────────────────────────────────────────
+docker_network_name: vaultwarden-network
+
+# ── External URL (must match the Caddy route on the Provisioner) ─────────────
+vaultwarden_hostname: "vaultwarden.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}"
+vaultwarden_external_url: "https://{{ vaultwarden_hostname }}"
+
+# Vaultwarden's HTTP listener. 8080 is taken on every Docker host (cAdvisor),
+# 8180 by Keycloak, 8200 by Vault — pick something unused.
+vaultwarden_http_port: 8222
+# WebSocket (live sync between desktop/mobile clients). Vaultwarden routes
+# /notifications/hub through the same HTTP port since v1.30, so a separate
+# port is no longer required. Kept here as a placeholder if a future fork
+# diverges.
+# vaultwarden_ws_port: 3012
+
+# ── Admin token ──────────────────────────────────────────────────────────────
+# Argon2-hashed string used to gate /admin. OPTIONAL — when empty, /admin is
+# disabled entirely (the safer default under SSO; admin operations can be
+# done via SSH + sqlite3 if absolutely needed). To enable break-glass admin
+# later, generate via:
+#   docker run --rm vaultwarden/server /vaultwarden hash --preset bitwarden
+# and put the FULL `$argon2id$…` string in secrets.env as VAULTWARDEN_ADMIN_TOKEN,
+# then re-run `make ansible STACK=vaultwarden`.
+vaultwarden_admin_token: "{{ lookup('env', 'VAULTWARDEN_ADMIN_TOKEN') | default('', true) }}"
+
+# ── User registration ────────────────────────────────────────────────────────
+# With Keycloak SSO on, regular signups are pointless (the only way in is
+# via the Homelab realm). SSO_SIGNUPS_ALLOWED=true lets a first-time SSO
+# login auto-provision a Vaultwarden account; SIGNUPS_ALLOWED=false blocks
+# the email/password registration form.
+vaultwarden_signups_allowed: "false"
+vaultwarden_invitations_allowed: "true"
+
+# ── SMTP (password reset, hint emails, SSO invitation) ───────────────────────
+# Default to off so a fresh deploy doesn't fail when no SMTP relay is wired
+# up. Flip the host to a non-empty string to enable.
+vaultwarden_smtp_host:     "{{ lookup('env', 'VAULTWARDEN_SMTP_HOST') | default('', true) }}"
+vaultwarden_smtp_from:     "{{ lookup('env', 'VAULTWARDEN_SMTP_FROM') | default('vaultwarden@int.example.com', true) }}"
+vaultwarden_smtp_port:     "{{ lookup('env', 'VAULTWARDEN_SMTP_PORT') | default('587', true) }}"
+vaultwarden_smtp_security: "{{ lookup('env', 'VAULTWARDEN_SMTP_SECURITY') | default('starttls', true) }}"
+vaultwarden_smtp_username: "{{ lookup('env', 'VAULTWARDEN_SMTP_USERNAME') | default('', true) }}"
+vaultwarden_smtp_password: "{{ lookup('env', 'VAULTWARDEN_SMTP_PASSWORD') | default('', true) }}"
+
+# ── Push notifications (Bitwarden Inc. relay; opt-in) ────────────────────────
+# Forwards live-sync events to Bitwarden's official push relay so mobile
+# clients update without polling. Requires registering an installation ID
+# at https://bitwarden.com/host/. Default off — clients work fine without it.
+vaultwarden_push_enabled: "false"
+vaultwarden_push_id:      "{{ lookup('env', 'VAULTWARDEN_PUSH_INSTALLATION_ID')  | default('', true) }}"
+vaultwarden_push_key:     "{{ lookup('env', 'VAULTWARDEN_PUSH_INSTALLATION_KEY') | default('', true) }}"
+
+# ── SSO / OIDC (Keycloak) ────────────────────────────────────────────────────
+# Default OFF so re-running the role never flips auth on a running instance.
+# Toggle via `make enable-sso STACK=vaultwarden` once Keycloak is up.
+#
+# Vaultwarden 1.35.0 (Dec 2025) shipped native OIDC under the SSO_* env
+# namespace via PR #3899; we use that directly (no oauth2-proxy fallback,
+# no extra container). Earlier 1.3x tags do NOT honour these vars.
+#
+# Authority URL is the full realm issuer (with the realm name) — the
+# `.well-known/openid-configuration` is appended internally by Vaultwarden.
+vaultwarden_oidc_enabled: false
+vaultwarden_oidc_authority: "https://sso.{{ lookup('env', 'CLOUDFLARE_DOMAIN') | default('int.example.com', true) }}/realms/homelab"
+vaultwarden_oidc_client_id: "vaultwarden"
+vaultwarden_oidc_client_secret: "{{ lookup('env', 'KEYCLOAK_CLIENT_SECRET_VAULTWARDEN') | default('', true) }}"
+# When true, Vaultwarden auto-creates a local account on first SSO login.
+# Without this, an SSO user lands on a "no account" error and you have to
+# pre-invite via /admin. Flip on for a small trusted user base.
+vaultwarden_sso_only: "true"
+vaultwarden_sso_signups_match_email: "true"
+
+# ── Logging ──────────────────────────────────────────────────────────────────
+# Container logs to stdout (json-file driver, picked up by Promtail).
+# LOG_LEVEL warn is appropriate for production — info is verbose enough that
+# Loki retention takes a hit on a single-binary deployment.
+vaultwarden_log_level: "warn"
+
+# ── Firewall ──────────────────────────────────────────────────────────────────
+# Per-port `lockdown_from` opts into the lockdown mechanism. When the global
+# `firewall_lockdown_enabled` flag is true (toggled via `make enable-lockdown
+# STACK=vaultwarden`), the wide-open rule is removed and replaced with one
+# scoped to lockdown_from — so only Caddy on the Provisioner can reach the
+# backend. Toggled back via `make disable-lockdown`. Ports without
+# `lockdown_from` are unaffected by the flag (always open).
+vaultwarden_firewall_ports:
+  - port: "{{ vaultwarden_http_port }}"
+    proto: tcp
+    comment: "Vaultwarden HTTP (Caddy upstream)"
+    lockdown_from: "{{ provisioner_server_ip }}"

@@ -1,0 +1,12 @@
+# /etc/crowdsec/config.yaml.local — managed by Ansible
+#
+# Override block merged on top of /etc/crowdsec/config.yaml. Disables the
+# local API on this agent; alerts are streamed to the central LAPI on the
+# Monitoring-Server.
+
+api:
+  server:
+    enable: false
+  client:
+    insecure_skip_verify: false
+    credentials_path: /etc/crowdsec/local_api_credentials.yaml

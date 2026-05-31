@@ -1,0 +1,39 @@
+# roles/vault/tasks/directories.yml
+# The hashicorp/vault container runs as UID 100 (vault user inside the image).
+# Raft storage (`vault_data_dir`) MUST be writable by that UID, otherwise the
+# container exits with "permission denied" while opening raft.db.
+---
+- name: Create Vault base + container-readable directories
+  file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0755'
+  loop:
+    - "{{ vault_base_dir }}"
+    - "{{ vault_config_dir }}"
+    - "{{ vault_logs_dir }}"
+    - "{{ vault_backup_dir }}"
+  become: yes
+
+- name: Create Vault data dir owned by container UID 100
+  file:
+    path: "{{ vault_data_dir }}"
+    state: directory
+    owner: '100'
+    group: '1000'
+    mode: '0750'
+  become: yes
+
+# /etc/vault.d holds operator-managed material outside the container view:
+#   - init.json     (root token + unseal key shares; written by `vault operator init`)
+#   - unseal.keys   (subset of unseal keys for the auto-unseal helper)
+# Tightly scoped (root:vault, 0750) so any user added to the `vault` group
+# can read for break-glass, but nobody else can.
+- name: Create operator-managed config dir (/etc/vault.d)
+  file:
+    path: "{{ vault_etc_dir }}"
+    state: directory
+    owner: root
+    group: vault
+    mode: '0750'
+  become: yes

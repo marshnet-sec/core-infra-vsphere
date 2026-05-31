@@ -1,0 +1,221 @@
+{
+  "uid": "node-exporter",
+  "title": "Node Exporter - System Metrics",
+  "description": "Detailed system metrics per VM from node_exporter",
+  "tags": ["node-exporter", "system"],
+  "timezone": "browser",
+  "editable": true,
+  "graphTooltip": 1,
+  "refresh": "30s",
+  "time": { "from": "now-1h", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "vm",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "Prometheus" },
+        "query": "label_values(up{job=\"node-exporter\"}, vm)",
+        "current": { "text": "Provisioner-Server", "value": "Provisioner-Server" },
+        "refresh": 2,
+        "sort": 1,
+        "includeAll": false,
+        "multi": false
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Uptime",
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [{ "expr": "time() - node_boot_time_seconds{vm=\"$vm\"}" }],
+      "fieldConfig": { "defaults": { "unit": "dtdurations", "thresholds": { "steps": [{ "color": "red", "value": null }, { "color": "orange", "value": 3600 }, { "color": "green", "value": 86400 }] } } },
+      "options": { "colorMode": "background", "graphMode": "none", "textMode": "value" }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Boot Time",
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [{ "expr": "node_boot_time_seconds{vm=\"$vm\"}" }],
+      "fieldConfig": { "defaults": { "unit": "dateTimeAsIso", "thresholds": { "steps": [{ "color": "blue", "value": null }] } } },
+      "options": { "colorMode": "value", "graphMode": "none", "textMode": "value" }
+    },
+    {
+      "id": 3,
+      "type": "gauge",
+      "title": "CPU Usage",
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [{ "expr": "100 - (avg(rate(node_cpu_seconds_total{vm=\"$vm\",mode=\"idle\"}[5m])) * 100)" }],
+      "fieldConfig": { "defaults": { "unit": "percent", "max": 100, "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 70 }, { "color": "red", "value": 90 }] } } }
+    },
+    {
+      "id": 4,
+      "type": "gauge",
+      "title": "Memory Usage",
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [{ "expr": "(1 - node_memory_MemAvailable_bytes{vm=\"$vm\"} / node_memory_MemTotal_bytes{vm=\"$vm\"}) * 100" }],
+      "fieldConfig": { "defaults": { "unit": "percent", "max": 100, "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 70 }, { "color": "red", "value": 90 }] } } }
+    },
+    {
+      "id": 5,
+      "type": "row",
+      "title": "CPU",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 4 }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "CPU Usage per Core",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 5 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [{ "expr": "100 - (rate(node_cpu_seconds_total{vm=\"$vm\",mode=\"idle\"}[5m]) * 100)", "legendFormat": "CPU {{cpu}}" }],
+      "fieldConfig": { "defaults": { "unit": "percent", "max": 100, "custom": { "fillOpacity": 20, "lineWidth": 1 } } }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "System Load Average",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 5 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        { "expr": "node_load1{vm=\"$vm\"}", "legendFormat": "1m" },
+        { "expr": "node_load5{vm=\"$vm\"}", "legendFormat": "5m" },
+        { "expr": "node_load15{vm=\"$vm\"}", "legendFormat": "15m" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "fillOpacity": 10, "lineWidth": 2 } } }
+    },
+    {
+      "id": 8,
+      "type": "row",
+      "title": "Memory",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 13 }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Memory Usage",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 14 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        { "expr": "node_memory_MemTotal_bytes{vm=\"$vm\"}", "legendFormat": "Total" },
+        { "expr": "node_memory_MemTotal_bytes{vm=\"$vm\"} - node_memory_MemAvailable_bytes{vm=\"$vm\"}", "legendFormat": "Used" },
+        { "expr": "node_memory_MemAvailable_bytes{vm=\"$vm\"}", "legendFormat": "Available" },
+        { "expr": "node_memory_Cached_bytes{vm=\"$vm\"}", "legendFormat": "Cached" },
+        { "expr": "node_memory_Buffers_bytes{vm=\"$vm\"}", "legendFormat": "Buffers" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "bytes", "custom": { "fillOpacity": 20, "lineWidth": 1, "stacking": { "mode": "none" } } } }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Swap Usage",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 14 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        { "expr": "node_memory_SwapTotal_bytes{vm=\"$vm\"}", "legendFormat": "Swap Total" },
+        { "expr": "node_memory_SwapTotal_bytes{vm=\"$vm\"} - node_memory_SwapFree_bytes{vm=\"$vm\"}", "legendFormat": "Swap Used" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "bytes", "custom": { "fillOpacity": 20, "lineWidth": 1 } } }
+    },
+    {
+      "id": 11,
+      "type": "row",
+      "title": "Disk",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 22 }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Disk Space Used %",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 23 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [{
+        "expr": "(1 - node_filesystem_avail_bytes{vm=\"$vm\",fstype!~\"tmpfs|overlay\"} / node_filesystem_size_bytes{vm=\"$vm\",fstype!~\"tmpfs|overlay\"}) * 100",
+        "legendFormat": "{{mountpoint}}"
+      }],
+      "fieldConfig": { "defaults": { "unit": "percent", "max": 100, "custom": { "fillOpacity": 10, "lineWidth": 2 } } }
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Disk I/O",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 23 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        { "expr": "rate(node_disk_read_bytes_total{vm=\"$vm\"}[5m])", "legendFormat": "Read {{device}}" },
+        { "expr": "-rate(node_disk_written_bytes_total{vm=\"$vm\"}[5m])", "legendFormat": "Write {{device}}" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "Bps", "custom": { "fillOpacity": 20, "lineWidth": 1 } } }
+    },
+    {
+      "id": 14,
+      "type": "row",
+      "title": "Network",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 31 }
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Network Traffic",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 32 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        { "expr": "rate(node_network_receive_bytes_total{vm=\"$vm\",device!~\"lo|veth.*|br-.*|docker.*\"}[5m])", "legendFormat": "Recv {{device}}" },
+        { "expr": "-rate(node_network_transmit_bytes_total{vm=\"$vm\",device!~\"lo|veth.*|br-.*|docker.*\"}[5m])", "legendFormat": "Sent {{device}}" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "Bps", "custom": { "fillOpacity": 20, "lineWidth": 1 } } }
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Network Errors",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 32 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        { "expr": "rate(node_network_receive_errs_total{vm=\"$vm\",device!~\"lo|veth.*|br-.*|docker.*\"}[5m])", "legendFormat": "Recv Errors {{device}}" },
+        { "expr": "rate(node_network_transmit_errs_total{vm=\"$vm\",device!~\"lo|veth.*|br-.*|docker.*\"}[5m])", "legendFormat": "Send Errors {{device}}" },
+        { "expr": "rate(node_network_receive_drop_total{vm=\"$vm\",device!~\"lo|veth.*|br-.*|docker.*\"}[5m])", "legendFormat": "Recv Drops {{device}}" },
+        { "expr": "rate(node_network_transmit_drop_total{vm=\"$vm\",device!~\"lo|veth.*|br-.*|docker.*\"}[5m])", "legendFormat": "Send Drops {{device}}" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "pps", "custom": { "fillOpacity": 10, "lineWidth": 1 } } }
+    },
+    {
+      "id": 17,
+      "type": "row",
+      "title": "Processes & File Descriptors",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 40 }
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "Process Count",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 41 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        { "expr": "node_procs_running{vm=\"$vm\"}", "legendFormat": "Running" },
+        { "expr": "node_procs_blocked{vm=\"$vm\"}", "legendFormat": "Blocked" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "fillOpacity": 10, "lineWidth": 2 } } }
+    },
+    {
+      "id": 19,
+      "type": "timeseries",
+      "title": "File Descriptors",
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 41 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        { "expr": "node_filefd_allocated{vm=\"$vm\"}", "legendFormat": "Allocated" },
+        { "expr": "node_filefd_maximum{vm=\"$vm\"}", "legendFormat": "Maximum" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "fillOpacity": 10, "lineWidth": 2 } } }
+    }
+  ],
+  "schemaVersion": 39,
+  "version": 1
+}

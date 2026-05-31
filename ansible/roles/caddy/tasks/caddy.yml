@@ -1,0 +1,145 @@
+---
+# roles/caddy/tasks/caddy.yml
+# Deploys Caddy as a Docker container with Cloudflare DNS-01 wildcard certs.
+# All tasks are tagged 'caddy' so you can run just this role:
+#   make ansible STACK=provisioner TAGS=caddy
+
+- name: Validate Cloudflare API token is set
+  fail:
+    msg: >
+      CLOUDFLARE_API_TOKEN is not set.
+      Run 'make deploy-provisioner' to be prompted, or pre-export it:
+        export CLOUDFLARE_API_TOKEN=your-token && make ansible STACK=provisioner
+  when: caddy_cloudflare_api_token | length == 0
+  tags: [caddy, forward_auth]
+
+# ── Firewall ──────────────────────────────────────────────────────────────────
+- name: Open firewall ports for Caddy
+  ufw:
+    rule: allow
+    port: "{{ item.port | string }}"
+    proto: "{{ item.proto }}"
+    comment: "{{ item.comment }}"
+  loop: "{{ caddy_firewall_ports }}"
+  become: yes
+  tags: caddy
+
+# ── Directories ───────────────────────────────────────────────────────────────
+- name: Create Caddy directory structure
+  file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0755'
+  loop:
+    - "{{ caddy_base_dir }}"
+    - "{{ caddy_config_dir }}"
+    - "{{ caddy_data_dir }}"
+  become: yes
+  tags: caddy
+
+# ── Docker network ────────────────────────────────────────────────────────────
+- name: Check if Caddy Docker network exists
+  shell: docker network ls --format '{% raw %}{{.Name}}{% endraw %}' | grep -q '^{{ caddy_docker_network }}$'
+  register: caddy_net_check
+  changed_when: false
+  failed_when: false
+  become: yes
+  tags: caddy
+
+- name: Create Docker network for Caddy
+  shell: docker network create {{ caddy_docker_network }}
+  become: yes
+  when: caddy_net_check.rc != 0
+  tags: caddy
+
+# ── Configuration ─────────────────────────────────────────────────────────────
+- name: Deploy Caddyfile
+  template:
+    src: Caddyfile.j2
+    dest: "{{ caddy_config_dir }}/Caddyfile"
+    mode: '0644'
+  become: yes
+  notify: Reload Caddy config
+  # forward_auth tag: make enable-forward-auth re-renders the Caddyfile
+  # (which carries the per-service forward_auth branch) without pulling
+  # in the full caddy build/start flow.
+  tags: [caddy, forward_auth]
+
+- name: Deploy Dockerfile for custom Caddy build
+  template:
+    src: Dockerfile.j2
+    dest: "{{ caddy_compose_dir }}/Dockerfile"
+    mode: '0644'
+  become: yes
+  register: caddy_dockerfile
+  tags: caddy
+
+- name: Deploy Docker Compose file
+  template:
+    src: docker-compose.yml.j2
+    dest: "{{ caddy_compose_dir }}/docker-compose.yml"
+    mode: '0644'
+  become: yes
+  register: caddy_compose
+  tags: caddy
+
+# ── Build and start ───────────────────────────────────────────────────────────
+# Build only when the Dockerfile or compose file changed (Caddyfile-only
+# edits get picked up by the "Reload Caddy config" handler — no rebuild
+# needed). `--pull` keeps the base image fresh for security patches; we
+# DROPPED `--no-cache` because every rebuild was orphaning ~1 GB of xcaddy
+# layers — 30+ runs filled /var/lib/docker. Set caddy_force_rebuild=true to
+# opt back into a clean build (e.g. to invalidate cached Go modules).
+- name: Build custom Caddy image with Cloudflare DNS plugin
+  shell: >
+    docker compose -f {{ caddy_compose_dir }}/docker-compose.yml build
+    --pull
+    {% if caddy_force_rebuild | default(false) | bool %}--no-cache{% endif %}
+  become: yes
+  async: 900
+  poll: 30
+  register: caddy_build
+  retries: 2
+  delay: 10
+  until: caddy_build is success
+  when: >
+    caddy_dockerfile.changed
+    or caddy_compose.changed
+    or (caddy_force_rebuild | default(false) | bool)
+  tags: caddy
+
+- name: Start Caddy stack
+  shell: docker compose -f {{ caddy_compose_dir }}/docker-compose.yml up -d
+  become: yes
+  tags: caddy
+
+# Reclaim dangling layers from this rebuild (and any prior runs). We omit
+# `-a` so only TRULY orphaned layers (no tag, no container reference) are
+# removed — never deletes the running caddy image. `changed_when: false`
+# because pruning is housekeeping, not a config change worth flagging.
+- name: Prune dangling Docker images
+  command: docker image prune -f
+  become: yes
+  changed_when: false
+  tags: caddy
+
+# ── Health check ──────────────────────────────────────────────────────────────
+- name: Wait for Caddy container to be healthy
+  shell: docker inspect --format='{% raw %}{{.State.Health.Status}}{% endraw %}' caddy
+  register: caddy_health
+  retries: 30
+  delay: 5
+  until: caddy_health.stdout == "healthy"
+  changed_when: false
+  become: yes
+  tags: caddy
+
+- name: Display Caddy service URLs
+  debug:
+    msg: |
+      Caddy reverse proxy is running.
+      Services available (after OPNsense DNS override):
+      {% for svc in caddy_services %}
+        - {{ svc.name }}: https://{{ svc.domain }} -> {{ svc.backend }}
+      {% endfor %}
+  tags: caddy

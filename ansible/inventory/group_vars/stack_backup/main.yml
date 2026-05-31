@@ -1,0 +1,49 @@
+---
+# group_vars/stack_backup/main.yml
+# Variables for the Backup-Server stack (stack_backup group).
+
+# ── Monitoring client ──────────────────────────────────────────────────────────
+monitoring_has_docker: true
+monitoring_wazuh_groups: "default,backup"
+monitoring_fim_extra_paths:
+  - /opt/minio/config
+monitoring_log_extra_files:
+  - { format: "syslog", location: "/var/log/docker.log" }
+  - { format: "syslog", location: "/var/log/rclone-backup.log" }
+
+# ── MinIO credentials (from secrets.env via group_vars/all) ────────────────────
+backup_minio_user:    "{{ minio_root_user }}"
+backup_minio_password: "{{ minio_root_password }}"
+
+# ── NFS backup share ───────────────────────────────────────────────────────────
+# This is a separate TrueNAS dataset from the app data shares.
+# Create a dedicated TrueNAS user (e.g. bksrvr) and set the UID/GID below
+# to match the dataset owner on TrueNAS.
+backup_nas_ip:          "{{ truenas_ip }}"
+backup_nas_share:       "/mnt/POOL01/backup_servers"
+backup_nfs_mount_point: "/mnt/nas-backup"
+backup_uid:             1005   # set to match TrueNAS bksrvr UID
+backup_gid:             1005   # set to match TrueNAS bksrvr GID
+
+# ── MinIO buckets ──────────────────────────────────────────────────────────────
+# Add a new "stack-<name>" entry here when provisioning a new stack,
+# then re-run: make ansible STACK=backup
+minio_buckets:
+  - terraform-states
+  - stack-provisioner
+  - stack-dev
+  - stack-backup
+  - stack-monitoring
+  - stack-unifi
+
+# ── Rclone sync schedule ───────────────────────────────────────────────────────
+# Runs at 02:00 daily — after all Restic jobs (01:xx) complete
+# Override individual fields here if needed (e.g. rclone_cron_hour: "3")
+rclone_cron_minute:  "0"
+rclone_cron_hour:    "2"
+
+# ── backup_client for this VM (backs up MinIO config) ─────────────────────────
+backup_bucket:       "stack-backup"
+backup_timer_offset: "30"
+backup_paths:
+  - /opt/minio/config

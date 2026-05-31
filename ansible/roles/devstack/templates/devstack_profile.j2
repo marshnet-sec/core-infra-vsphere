@@ -1,0 +1,71 @@
+# {{ ansible_managed }}
+# Dev stack shell environment
+
+# tfenv
+export TFENV_ROOT="{{ tfenv_root }}"
+export PATH="{{ tfenv_root }}/bin:$PATH"
+
+# Ansible virtualenv binaries
+export PATH="{{ devstack_home }}/.ansible-venv/bin:$PATH"
+
+# Python dev tools virtualenv
+export PATH="{{ devstack_home }}/.pydev-venv/bin:$PATH"
+
+# SecDevOps tools virtualenv
+export PATH="{{ devstack_home }}/.secdevops-venv/bin:$PATH"
+
+# Go
+export GOROOT=/usr/local/go
+export GOPATH="{{ devstack_home }}/go"
+export PATH="$GOROOT/bin:$GOPATH/bin:$PATH"
+
+# Rust / Cargo
+export PATH="{{ devstack_home }}/.cargo/bin:$PATH"
+
+# nvm (Node Version Manager)
+export NVM_DIR="{{ devstack_home }}/.nvm"
+[ -s "$NVM_DIR/nvm.sh" ] && source "$NVM_DIR/nvm.sh"
+[ -s "$NVM_DIR/bash_completion" ] && source "$NVM_DIR/bash_completion"
+
+# ccache
+export PATH="/usr/lib/ccache:$PATH"
+
+# govc defaults (set GOVC_PASSWORD via env or vault at runtime)
+export GOVC_INSECURE=1
+
+# Workspace
+export PROJECTS_DIR="{{ devstack_workspace }}"
+
+# Editor
+export EDITOR=nvim
+export VISUAL=nvim
+
+# Aliases - Infrastructure
+alias tf="terraform"
+alias tfplan="terraform plan"
+alias tfapply="terraform apply"
+alias tfdestroy="terraform destroy"
+alias tfinit="terraform init"
+alias ap="ansible-playbook"
+alias ave="ansible-vault encrypt"
+alias avd="ansible-vault decrypt"
+
+# Aliases - Development
+alias g="git"
+alias gs="git status"
+alias gl="git log --oneline --graph --decorate"
+alias gd="git diff"
+alias gc="git commit"
+alias gp="git push"
+alias vi="nvim"
+alias vim="nvim"
+alias py="python3"
+alias pip="pip3"
+alias mk="make"
+alias dc="docker compose"
+alias dps="docker ps"
+alias k="kubectl"
+
+# Aliases - Security
+alias scan-secrets="detect-secrets scan"
+alias scan-semgrep="semgrep --config=auto"

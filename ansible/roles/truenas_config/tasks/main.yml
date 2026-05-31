@@ -1,0 +1,37 @@
+---
+# roles/truenas_config/tasks/main.yml
+#
+# Post-rebuild TrueNAS SCALE configuration via REST API.
+# All tasks run on the Ansible controller (connection: local in the playbook).
+#
+# Order matters: we verify the API is reachable and the pool is healthy BEFORE
+# doing anything that writes. If preflight fails, nothing else runs.
+
+- name: Assert API key is set
+  assert:
+    that:
+      - truenas_api_key | length > 0
+    fail_msg: >-
+      truenas_api_key is empty. Set TRUENAS_API_KEY in secrets.env, or create
+      an API key via the TrueNAS web UI → My Settings → API Keys.
+  tags: [always]
+
+- name: Include API preflight (auth + reachability)
+  include_tasks: preflight.yml
+  tags: [always]
+
+- name: Include pool + disk health checks
+  include_tasks: health.yml
+  tags: [health]
+
+- name: Include config backup download
+  include_tasks: config_backup.yml
+  tags: [backup]
+
+- name: Include share validation
+  include_tasks: shares.yml
+  tags: [shares]
+
+- name: Include alert configuration
+  include_tasks: alerts.yml
+  tags: [alerts]

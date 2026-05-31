@@ -1,0 +1,48 @@
+---
+# roles/backup_client/defaults/main.yml
+# Variables consumed by every VM that runs the backup_client role.
+# Stack-specific overrides live in group_vars/stack_<name>/main.yml
+
+# ── Restic ─────────────────────────────────────────────────────────────────────
+# restic_version comes from group_vars/all/main.yml → lookup('env', 'RESTIC_VERSION')
+restic_bin:      "/usr/local/bin/restic"
+restic_env_file: "/etc/restic/restic.env"
+
+# ── MinIO connection (where Restic repositories live) ─────────────────────────
+# backup_server_ip, minio_root_user, minio_root_password, and restic_password
+# are defined in group_vars/all/main.yml via env lookups (infra.env / secrets.env).
+backup_minio_port:     9000
+backup_minio_user:     "{{ minio_root_user }}"
+backup_minio_password: "{{ minio_root_password }}"
+
+# ── Per-stack configuration — MUST override in group_vars/stack_<name>/main.yml ──
+# backup_bucket:        "stack-<name>"        # MinIO bucket for this stack
+# backup_paths:         []                    # list of filesystem paths to back up
+# backup_timer_offset:  "00"                  # minute offset (00-55) for 01:MM daily timer
+
+backup_bucket:        "stack-unknown"
+backup_paths:         []
+backup_timer_offset:  "00"
+
+# ── Optional hooks (for apps that need application-consistent dumps) ─────────
+# backup_pre_hook runs as ExecStartPre before Restic; if it fails, the dash
+# prefix in the unit template makes Restic proceed anyway so configuration
+# directories (secrets, gitlab.rb, etc.) are still snapshotted. A failing
+# pre-hook surfaces via journald → Wazuh.
+#
+# Example (GitLab): backup_pre_hook: "/usr/bin/gitlab-backup create CRON=1"
+backup_pre_hook: ""
+
+# backup_excludes are passed to Restic as --exclude. Use for directories that
+# are NOT safe to snapshot at the filesystem level (e.g. live DB data dirs).
+# Paths under these are still skipped even if listed in backup_paths.
+backup_excludes: []
+
+# ── Retention policy ───────────────────────────────────────────────────────────
+backup_retention:
+  keep_daily:   7
+  keep_weekly:  4
+  keep_monthly: 3
+
+# ── Derived variables (do not override) ───────────────────────────────────────
+restic_repo: "s3:http://{{ backup_server_ip | default('10.10.40.30') }}:{{ backup_minio_port }}/{{ backup_bucket }}"

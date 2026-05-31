@@ -1,0 +1,36 @@
+# roles/devstack/tasks/cpp.yml
+# Installs C/C++ development toolchain
+---
+- name: Install C/C++ development packages
+  apt:
+    name: "{{ cpp_packages }}"
+    state: present
+  become: yes
+
+- name: Verify GCC installation
+  command: gcc --version
+  register: gcc_version_check
+  changed_when: false
+
+- name: Verify G++ installation
+  command: g++ --version
+  register: gpp_version_check
+  changed_when: false
+
+- name: Verify Clang installation
+  command: clang --version
+  register: clang_version_check
+  changed_when: false
+
+- name: Verify CMake installation
+  command: cmake --version
+  register: cmake_version_check
+  changed_when: false
+
+- name: Display C/C++ tool versions
+  debug:
+    msg:
+      - "{{ gcc_version_check.stdout_lines[0] }}"
+      - "{{ gpp_version_check.stdout_lines[0] }}"
+      - "{{ clang_version_check.stdout_lines[0] }}"
+      - "{{ cmake_version_check.stdout_lines[0] }}"

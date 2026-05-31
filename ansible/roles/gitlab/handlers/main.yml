@@ -1,0 +1,17 @@
+# roles/gitlab/handlers/main.yml
+---
+# `gitlab-ctl reconfigure` re-runs the Chef cookbooks that rewrite nginx,
+# postgres, redis, puma, sidekiq and so on. Safe to re-run; idempotent.
+# `tags: [always]` so `make enable-sso STACK=gitlab` (which passes
+# --tags oidc) can still flush this handler when gitlab.rb changes.
+# Without it, the template task fires the notification but the handler
+# is skipped by the tag filter and the config change never reaches GitLab.
+- name: Reconfigure GitLab
+  command: gitlab-ctl reconfigure
+  become: yes
+  tags: [always]
+
+- name: Reload UFW
+  ufw:
+    state: reloaded
+  become: yes

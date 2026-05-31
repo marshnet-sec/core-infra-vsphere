@@ -1,0 +1,100 @@
+---
+# roles/security_onion_config/tasks/node_exporter.yml
+# Static-binary install — identical pattern to the monitoring_client role but
+# OS-agnostic (no apt). Kept separate so we don't pull in apt-only deps.
+
+- name: Check existing Node Exporter version
+  shell: "{{ node_exporter_bin }} --version 2>&1 | grep -q '{{ node_exporter_version }}'"
+  register: ne_version_check
+  changed_when: false
+  ignore_errors: true
+
+- name: Create Node Exporter system group
+  group:
+    name: "{{ node_exporter_group }}"
+    system: yes
+    state: present
+
+- name: Create Node Exporter system user
+  user:
+    name: "{{ node_exporter_user }}"
+    group: "{{ node_exporter_group }}"
+    shell: /sbin/nologin
+    system: yes
+    create_home: no
+    state: present
+
+- name: Create textfile collector directory
+  file:
+    path: "{{ node_exporter_textfile_dir }}"
+    state: directory
+    owner: "{{ node_exporter_user }}"
+    group: "{{ node_exporter_group }}"
+    mode: '0755'
+
+- name: Download Node Exporter binary
+  get_url:
+    url: "https://github.com/prometheus/node_exporter/releases/download/v{{ node_exporter_version }}/node_exporter-{{ node_exporter_version }}.linux-amd64.tar.gz"
+    dest: "/tmp/node_exporter-{{ node_exporter_version }}.tar.gz"
+    mode: '0644'
+  when: ne_version_check.rc != 0
+
+- name: Extract Node Exporter
+  unarchive:
+    src: "/tmp/node_exporter-{{ node_exporter_version }}.tar.gz"
+    dest: /tmp
+    remote_src: yes
+  when: ne_version_check.rc != 0
+
+- name: Install Node Exporter binary
+  copy:
+    src: "/tmp/node_exporter-{{ node_exporter_version }}.linux-amd64/node_exporter"
+    dest: "{{ node_exporter_bin }}"
+    owner: root
+    group: root
+    mode: '0755'
+    remote_src: yes
+  when: ne_version_check.rc != 0
+  notify: Restart Node Exporter
+
+- name: Clean up Node Exporter download
+  file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "/tmp/node_exporter-{{ node_exporter_version }}.tar.gz"
+    - "/tmp/node_exporter-{{ node_exporter_version }}.linux-amd64"
+  when: ne_version_check.rc != 0
+
+- name: Template Node Exporter systemd unit
+  template:
+    src: node-exporter.service.j2
+    dest: /etc/systemd/system/node-exporter.service
+    mode: '0644'
+  notify:
+    - Reload systemd
+    - Restart Node Exporter
+
+- name: Enable and start Node Exporter
+  systemd:
+    name: node-exporter
+    state: started
+    enabled: yes
+    daemon_reload: yes
+
+# Note: NO firewalld rule is added here.
+#
+# SO 2.4 does NOT run firewalld — the host firewall is managed entirely by
+# SO's own Salt state, which compiles iptables rules from
+# /opt/so/saltstack/local/pillar/firewall/soc_firewall.sls. Adding our own
+# rules with `ansible.posix.firewalld` fails ("firewall is not currently
+# running"), and writing directly to iptables would be wiped on the next
+# Salt state.apply (which runs every ~15 min via the minion scheduler).
+#
+# To make Prometheus on 10.10.40.35 able to scrape :9100, add port 9100 to
+# the `analyst` portgroup in SOC's Configuration UI:
+#   SOC → Administration → Configuration → firewall.hostgroups.analyst →
+#   portgroups → add a new entry with port 9100, protocol tcp.
+# Then restart firewall: `sudo so-firewall --apply apply`.
+# This is documented in docs/runbooks/security-onion-server.md
+# under "Day-2 operations → Prometheus scrape".

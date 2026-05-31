@@ -1,0 +1,43 @@
+---
+# roles/monitoring_client/tasks/firewall.yml — UFW rules for monitoring exporters
+
+- name: Allow Node Exporter (TCP {{ node_exporter_port }})
+  community.general.ufw:
+    rule: allow
+    port: "{{ node_exporter_port }}"
+    proto: tcp
+    src: "{{ monitoring_server_ip }}"
+    comment: "Node Exporter (Prometheus scrape)"
+  become: yes
+
+- name: Allow Node Exporter from Docker bridge (monitoring self-scrape)
+  community.general.ufw:
+    rule: allow
+    port: "{{ node_exporter_port }}"
+    proto: tcp
+    src: "172.16.0.0/12"
+    comment: "Node Exporter (Docker bridge self-scrape)"
+  become: yes
+  when: "'stack_monitoring' in groups and inventory_hostname in groups['stack_monitoring']"
+
+- name: Allow cAdvisor (TCP {{ cadvisor_port }}) from monitoring server
+  community.general.ufw:
+    rule: allow
+    port: "{{ cadvisor_port }}"
+    proto: tcp
+    src: "{{ monitoring_server_ip }}"
+    comment: "cAdvisor (Prometheus scrape)"
+  become: yes
+  when: monitoring_has_docker | bool
+
+- name: Allow cAdvisor from Docker bridge (monitoring self-scrape)
+  community.general.ufw:
+    rule: allow
+    port: "{{ cadvisor_port }}"
+    proto: tcp
+    src: "172.16.0.0/12"
+    comment: "cAdvisor (Docker bridge self-scrape)"
+  become: yes
+  when:
+    - monitoring_has_docker | bool
+    - "'stack_monitoring' in groups and inventory_hostname in groups['stack_monitoring']"
